@@ -28,17 +28,37 @@ import { Storage } from './utils/storage';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { AuthModal } from './components/AuthModal';
 import { UpgradeProModal } from './components/UpgradeProModal';
-import { AdminPanelModal } from './components/AdminPanelModal';
+import { AdminPanel } from './pages/AdminPanel';
+import { ShieldAlert, ArrowLeft, Ban, LogOut } from 'lucide-react';
 
 export function AppContent() {
-  const { user, profile, loading } = useAuth();
+  const { user, loading, isAdmin, isBlocked, logout } = useAuth();
+  const [pathname, setPathname] = useState<string>(() =>
+    typeof window !== 'undefined' ? window.location.pathname : '/'
+  );
   const [currentTab, setCurrentTab] = useState<NavTab>('home');
   const [words, setWords] = useState<VocabularyWord[]>([]);
   const [stats, setStats] = useState<UserStats>(() => Storage.getUserStats());
 
   // Modals
   const [isUpgradeModalOpen, setIsUpgradeModalOpen] = useState(false);
-  const [isAdminModalOpen, setIsAdminModalOpen] = useState(false);
+
+  const navigatePath = useCallback((nextPath: string) => {
+    if (typeof window !== 'undefined' && window.location.pathname !== nextPath) {
+      window.history.pushState({}, '', nextPath);
+    }
+    setPathname(nextPath);
+  }, []);
+
+  useEffect(() => {
+    const handlePopState = () => {
+      setPathname(window.location.pathname);
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
+  const isAdminRoute = pathname === '/admin' || pathname.startsWith('/admin/');
 
   // Global search & deep-link states
   const [isSearchOpen, setIsSearchOpen] = useState(false);
@@ -105,6 +125,58 @@ export function AppContent() {
     );
   }
 
+  // Blocked User Gate
+  if (isBlocked) {
+    return (
+      <div className="min-h-screen bg-[#070a11] text-slate-100 flex flex-col items-center justify-center p-6">
+        <div className="max-w-md w-full rounded-3xl bg-[#0d1220] border border-rose-500/30 p-8 text-center space-y-4">
+          <div className="w-14 h-14 rounded-2xl bg-rose-500/15 border border-rose-500/30 text-rose-400 flex items-center justify-center mx-auto">
+            <Ban className="w-7 h-7" />
+          </div>
+          <h1 className="text-xl font-black text-white">Your account has been blocked.</h1>
+          <p className="text-xs text-slate-400">
+            Hisobingiz administrator tomonidan bloklangan. Qo'shimcha ma'lumot uchun qo'llab-quvvatlash xizmatiga murojaat qiling.
+          </p>
+          <button
+            onClick={() => logout()}
+            className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-bold text-xs"
+          >
+            <LogOut className="w-4 h-4" />
+            <span>Tizimdan chiqish</span>
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  // Dedicated /admin Route Gate
+  if (isAdminRoute) {
+    if (!isAdmin) {
+      return (
+        <div className="min-h-screen bg-[#070a11] text-slate-100 flex flex-col items-center justify-center p-6">
+          <div className="max-w-md w-full rounded-3xl bg-[#0d1220] border border-rose-500/30 p-8 text-center space-y-4">
+            <div className="w-14 h-14 rounded-2xl bg-rose-500/15 border border-rose-500/30 text-rose-400 flex items-center justify-center mx-auto">
+              <ShieldAlert className="w-7 h-7" />
+            </div>
+            <h1 className="text-xl font-black text-white">Kirish taqiqlangan (403)</h1>
+            <p className="text-xs text-slate-400">
+              Admin Paneli faqat administrator hisobiga ega foydalanuvchilar uchun ochiq.
+            </p>
+            <button
+              onClick={() => navigatePath('/')}
+              className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs"
+            >
+              <ArrowLeft className="w-4 h-4" />
+              <span>Bosh sahifaga qaytish</span>
+            </button>
+          </div>
+        </div>
+      );
+    }
+
+    return <AdminPanel onBackToApp={() => navigatePath('/')} />;
+  }
+
   return (
     <div className="min-h-screen bg-[#070a11] text-slate-100 flex flex-col lg:flex-row antialiased">
       {/* Desktop Sidebar */}
@@ -114,7 +186,7 @@ export function AppContent() {
         stats={stats}
         totalWordsCount={words.length}
         onOpenUpgradePro={() => setIsUpgradeModalOpen(true)}
-        onOpenAdminPanel={() => setIsAdminModalOpen(true)}
+        onOpenAdminPanel={() => navigatePath('/admin')}
       />
 
       {/* Main Content Area */}
@@ -127,7 +199,7 @@ export function AppContent() {
           totalWords={words.length}
           onOpenSearch={() => setIsSearchOpen(true)}
           onOpenUpgradePro={() => setIsUpgradeModalOpen(true)}
-          onOpenAdminPanel={() => setIsAdminModalOpen(true)}
+          onOpenAdminPanel={() => navigatePath('/admin')}
         />
 
         {/* Workspace */}
@@ -238,12 +310,6 @@ export function AppContent() {
       <UpgradeProModal
         isOpen={isUpgradeModalOpen}
         onClose={() => setIsUpgradeModalOpen(false)}
-      />
-
-      {/* Admin Management Panel Modal */}
-      <AdminPanelModal
-        isOpen={isAdminModalOpen}
-        onClose={() => setIsAdminModalOpen(false)}
       />
     </div>
   );

@@ -15,6 +15,9 @@ import {
   ArrowRight,
   ShieldCheck,
   Smartphone,
+  Upload,
+  Image as ImageIcon,
+  Send,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { SubscriptionService } from '../services/subscriptionService';
@@ -32,7 +35,7 @@ export const UpgradeProModal: React.FC<UpgradeProModalProps> = ({
   onClose,
   highlightFeature,
 }) => {
-  const { user, profile, isPro, isAdmin, refreshSubscription } = useAuth();
+  const { user, profile } = useAuth();
   const toast = useToast();
 
   const [settings, setSettings] = useState<PlatformSettings>({
@@ -42,12 +45,16 @@ export const UpgradeProModal: React.FC<UpgradeProModalProps> = ({
     payment_card_number: '8600 4904 1234 5678',
     payment_card_holder: 'VOCABAI EDUCATION MCHJ',
     payment_phone: '+998 90 123 45 67',
+    payment_instructions: '',
+    support_telegram: '',
   });
 
   const [paymentMethod, setPaymentMethod] = useState<'card' | 'click' | 'payme' | 'uzum'>('card');
   const [phoneNumber, setPhoneNumber] = useState('+998 ');
   const [transactionRef, setTransactionRef] = useState('');
   const [notes, setNotes] = useState('');
+  const [receiptDataUrl, setReceiptDataUrl] = useState<string | null>(null);
+  const [receiptName, setReceiptName] = useState<string>('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isCopied, setIsCopied] = useState(false);
   const [hasSubmitted, setHasSubmitted] = useState(false);
@@ -68,6 +75,27 @@ export const UpgradeProModal: React.FC<UpgradeProModalProps> = ({
     setTimeout(() => setIsCopied(false), 2000);
   };
 
+  const handleReceiptChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+      toast.error("Faqat JPG, PNG yoki WEBP rasm yuklashingiz mumkin.");
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      toast.error("Chek rasmi hajmi 5 MB dan oshmasligi kerak.");
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setReceiptDataUrl(reader.result);
+        setReceiptName(file.name);
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
   const handleSubmitRequest = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!user) {
@@ -83,37 +111,22 @@ export const UpgradeProModal: React.FC<UpgradeProModalProps> = ({
     setIsSubmitting(true);
     try {
       await SubscriptionService.submitPaymentRequest({
-        userId: user.id,
-        email: user.email || '',
         userName: profile?.name || user.email?.split('@')[0] || 'Foydalanuvchi',
         paymentMethod,
         senderPhone: phoneNumber.trim(),
         transactionRef: transactionRef.trim() || undefined,
         notes: notes.trim() || undefined,
+        receiptDataUrl: receiptDataUrl || undefined,
       });
 
       setHasSubmitted(true);
+      setReceiptDataUrl(null);
+      setReceiptName('');
       toast.success("To'lov arizasi yuborildi! Administrator tez orada tasdiqlaydi.");
     } catch (err: any) {
       toast.error(err.message || "Arizani yuborishda xatolik yuz berdi.");
     } finally {
       setIsSubmitting(false);
-    }
-  };
-
-  // Instant demo activation for testing or admin
-  const handleInstantDemoActivate = async () => {
-    if (!user) return;
-    try {
-      await SubscriptionService.adminUpdateUser(user.id, {
-        plan: 'pro',
-        durationDaysToAdd: settings.pro_duration_days || 30,
-      });
-      await refreshSubscription();
-      toast.success("💎 PRO tarifi hisobingizda darhol faollashtirildi!");
-      onClose();
-    } catch {
-      toast.error("Faollashtirishda xatolik yuz berdi.");
     }
   };
 
@@ -379,6 +392,54 @@ export const UpgradeProModal: React.FC<UpgradeProModalProps> = ({
                 </div>
               </div>
 
+              {settings.payment_instructions && (
+                <div className="p-3 rounded-xl bg-amber-500/5 border border-amber-400/20 text-[11px] text-amber-200/90">
+                  {settings.payment_instructions}
+                </div>
+              )}
+
+              {/* Private Receipt Upload */}
+              <div>
+                <label className="text-[11px] text-slate-400 block mb-1">
+                  To'lov cheki rasmi (Skrenshot — faqat administrator ko'radi):
+                </label>
+                <div className="flex items-center gap-3">
+                  <label className="flex-1 cursor-pointer flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl bg-slate-950 border border-dashed border-white/20 hover:border-amber-400/50 text-xs text-slate-300 hover:text-amber-300 transition-colors">
+                    {receiptDataUrl ? (
+                      <>
+                        <ImageIcon className="w-4 h-4 text-emerald-400 shrink-0" />
+                        <span className="truncate text-emerald-300 font-semibold">
+                          {receiptName || 'Chek tanlandi'}
+                        </span>
+                      </>
+                    ) : (
+                      <>
+                        <Upload className="w-4 h-4 shrink-0" />
+                        <span>Chek rasmini yuklash (JPG/PNG/WEBP, max 5MB)</span>
+                      </>
+                    )}
+                    <input
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp"
+                      onChange={handleReceiptChange}
+                      className="hidden"
+                    />
+                  </label>
+                  {receiptDataUrl && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setReceiptDataUrl(null);
+                        setReceiptName('');
+                      }}
+                      className="px-2.5 py-2.5 rounded-xl bg-rose-500/15 text-rose-300 border border-rose-500/30 text-xs font-bold hover:bg-rose-500/25"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  )}
+                </div>
+              </div>
+
               <button
                 type="submit"
                 disabled={isSubmitting}
@@ -391,19 +452,16 @@ export const UpgradeProModal: React.FC<UpgradeProModalProps> = ({
                 <ArrowRight className="w-4 h-4" />
               </button>
             </form>
-          </div>
-        )}
 
-        {/* Quick Test Mode / Admin Shortcut */}
-        {(isAdmin || !isPro) && (
-          <div className="pt-2 border-t border-white/5 flex items-center justify-between text-xs text-slate-500">
-            <span>⚡ Tezkor sinov (Demo rejim):</span>
-            <button
-              onClick={handleInstantDemoActivate}
-              className="text-amber-400 hover:text-amber-300 font-bold underline transition-colors"
-            >
-              Darhol PRO-ni sinab ko'rish (1-Click Activate)
-            </button>
+            {settings.support_telegram && (
+              <div className="pt-2 border-t border-white/5 flex items-center justify-between text-xs text-slate-400">
+                <span className="flex items-center gap-1.5">
+                  <Send className="w-3.5 h-3.5 text-sky-400" />
+                  <span>Qo'llab-quvvatlash Telegram:</span>
+                </span>
+                <span className="font-bold text-sky-300">{settings.support_telegram}</span>
+              </div>
+            )}
           </div>
         )}
       </div>

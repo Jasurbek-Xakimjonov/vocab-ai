@@ -1,8 +1,6 @@
-import { GoogleGenAI, Type } from '@google/genai';
+import { GoogleGenAI, Type, ThinkingLevel } from '@google/genai';
 
 export default async function handler(req: any, res: any) {
-  // Enable CORS
-  res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
 
@@ -15,15 +13,15 @@ export default async function handler(req: any, res: any) {
   }
 
   try {
-    const apiKey = process.env.GEMINI_API_KEY || process.env.VITE_GEMINI_API_KEY;
+    const apiKey = process.env.GEMINI_API_KEY;
     if (!apiKey) {
       return res.status(500).json({
-        error: 'GEMINI_API_KEY or VITE_GEMINI_API_KEY is not configured in Vercel Environment Variables.',
+        error: 'Serverda GEMINI_API_KEY sozlanmagan. Iltimos environment variables bo\'limiga qo\'shing.',
       });
     }
 
     const { imageBase64, mimeType = 'image/jpeg' } = req.body || {};
-    if (!imageBase64) {
+    if (!imageBase64 || typeof imageBase64 !== 'string') {
       return res.status(400).json({ error: 'Rasm ma\'lumoti topilmadi (Image data missing).' });
     }
 
@@ -58,11 +56,15 @@ CRITICAL CONSTRAINTS:
 - DEDUPLICATE: Do not include the same word multiple times.
 - Return faithful JSON conforming to schema.`;
 
-    const models = ['gemini-3.8-flash', 'gemini-3.1-flash-lite', 'gemini-flash-latest'];
+    const modelConfigs = [
+      { model: 'gemini-3.1-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL },
+      { model: 'gemini-3.8-flash', thinkingLevel: ThinkingLevel.LOW },
+      { model: 'gemini-flash-latest', thinkingLevel: undefined },
+    ];
     let lastError: any = null;
     let response: any = null;
 
-    for (const model of models) {
+    for (const { model, thinkingLevel } of modelConfigs) {
       try {
         response = await ai.models.generateContent({
           model,
@@ -82,6 +84,7 @@ CRITICAL CONSTRAINTS:
           ],
           config: {
             responseMimeType: 'application/json',
+            ...(thinkingLevel ? { thinkingConfig: { thinkingLevel } } : {}),
             responseSchema: {
               type: Type.OBJECT,
               properties: {
@@ -105,13 +108,13 @@ CRITICAL CONSTRAINTS:
             },
           },
         });
-        if (response) break;
+        if (response?.text) break;
       } catch (err: any) {
         lastError = err;
       }
     }
 
-    if (!response) {
+    if (!response?.text) {
       throw lastError || new Error('Barcha AI modellari band.');
     }
 

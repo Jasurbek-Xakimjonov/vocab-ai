@@ -4,6 +4,7 @@ import React, {
   useState,
   useEffect,
   useCallback,
+  useRef,
 } from 'react';
 import { User, Session } from '@supabase/supabase-js';
 import { supabase, isSupabaseConfigured } from '../lib/supabase';
@@ -67,8 +68,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
         new Date(subscription.pro_expires_at).getTime() > Date.now())
   );
 
-  const isAdmin = Boolean(subscription?.role === 'admin');
+  const isAdmin = Boolean(subscription?.role === 'admin' && !subscription?.is_blocked);
   const isBlocked = Boolean(subscription?.is_blocked);
+  const lastActivityRef = useRef<number>(Date.now());
 
   // Load user profile from public.profiles table
   const fetchProfile = useCallback(async (userId: string, email?: string) => {
@@ -163,10 +165,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
         const subData = await SubscriptionService.fetchProfile(
           newUser.id,
           userEmail,
-          userMetaName
+          userMetaName,
+          { isLogin: true }
         );
         setSubscription(subData.profile);
         setSpeakingUsage(subData.usage);
+        lastActivityRef.current = Date.now();
+        // Send initial heartbeat with real words count
+        const currentWords = Storage.getWords().length;
+        SubscriptionService.sendHeartbeat({ isLogin: true, wordsLearnedCount: currentWords });
       } else {
         Storage.setCurrentUserId(null);
         setProfile(null);
@@ -245,6 +252,53 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
       }
     };
   }, [isConfigured, handleUserChange]);
+
+  // Real activity-based heartbeat (Online = active within 2 min, Idle/Offline >= 5 min)
+  useEffect(() => {
+    if (!user || !isConfigured) return;
+
+    const markActivity = () => {
+      lastActivityRef.current = Date.now();
+    };
+
+    const events = ['mousedown', 'keydown', 'scroll', 'touchstart', 'click'];
+    events.forEach((evt) => window.addEventListener(evt, markActivity, { passive: true }));
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        lastActivityRef.current = Date.now();
+        SubscriptionService.sendHeartbeat({ wordsLearnedCount: Storage.getWords().length }).then(
+          (res) => {
+            if (res.isBlocked) {
+              setSubscription((prev) => (prev ? { ...prev, is_blocked: true } : prev));
+            }
+          }
+        );
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+
+    const interval = window.setInterval(() => {
+      if (document.visibilityState !== 'visible') return;
+      const idleMs = Date.now() - lastActivityRef.current;
+      // Only send heartbeat if user interacted within the last 2 minutes
+      if (idleMs <= 2 * 60 * 1000) {
+        SubscriptionService.sendHeartbeat({ wordsLearnedCount: Storage.getWords().length }).then(
+          (res) => {
+            if (res.isBlocked) {
+              setSubscription((prev) => (prev ? { ...prev, is_blocked: true } : prev));
+            }
+          }
+        );
+      }
+    }, 60 * 1000);
+
+    return () => {
+      events.forEach((evt) => window.removeEventListener(evt, markActivity));
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.clearInterval(interval);
+    };
+  }, [user, isConfigured]);
 
   // Login
   const login = async (

@@ -3,7 +3,30 @@ import {
   UserSubscriptionProfile,
   SubscriptionPaymentRequest,
   SpeakingUsageStatus,
+  AdminOverviewData,
+  AdminAnalyticsData,
+  AdminAuditLog,
 } from '../types/subscription';
+import { supabase, isSupabaseConfigured } from '../lib/supabase';
+
+async function getAuthHeaders(includeJson = true): Promise<Record<string, string>> {
+  const headers: Record<string, string> = {};
+  if (includeJson) {
+    headers['Content-Type'] = 'application/json';
+  }
+  try {
+    if (isSupabaseConfigured()) {
+      const { data } = await supabase.auth.getSession();
+      const token = data?.session?.access_token;
+      if (token) {
+        headers['Authorization'] = `Bearer ${token}`;
+      }
+    }
+  } catch {
+    // No active Supabase session token available
+  }
+  return headers;
+}
 
 export const SubscriptionService = {
   // Get public settings & price
@@ -24,40 +47,73 @@ export const SubscriptionService = {
       payment_card_number: '8600 4904 1234 5678',
       payment_card_holder: 'VOCABAI EDUCATION MCHJ',
       payment_phone: '+998 90 123 45 67',
+      payment_instructions:
+        "Karta raqamiga to'lov qiling, chek rasmini yuklang va telefon raqamingizni qoldiring.",
+      support_telegram: '@vocabai_support',
     };
   },
 
-  // Authoritative user profile verification
+  // Authoritative user profile verification (NEVER infers admin from email on client)
   async fetchProfile(
     userId: string,
     email: string,
-    displayName?: string
-  ): Promise<{ profile: UserSubscriptionProfile; usage: SpeakingUsageStatus }> {
+    displayName?: string,
+    opts?: { isLogin?: boolean }
+  ): Promise<{ profile: UserSubscriptionProfile; usage: SpeakingUsageStatus; blockedError?: string }> {
     try {
-      const res = await fetch('/api/subscription/profile', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ userId, email, displayName }),
-      });
+      const headers = await getAuthHeaders(true);
+      if (headers['Authorization']) {
+        const res = await fetch('/api/subscription/profile', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ displayName, isLogin: Boolean(opts?.isLogin) }),
+        });
 
-      if (res.ok) {
-        const data = await res.json();
-        return {
-          profile: data.profile,
-          usage: data.usage,
-        };
+        const data = await res.json().catch(() => null);
+        if (res.ok && data?.profile) {
+          return {
+            profile: data.profile,
+            usage: data.usage,
+          };
+        }
+        if (res.status === 403 && data?.isBlocked) {
+          return {
+            profile: data.profile || {
+              user_id: userId,
+              email,
+              display_name: displayName || email.split('@')[0],
+              plan: 'free',
+              role: 'user',
+              created_at: new Date().toISOString(),
+              pro_started_at: null,
+              pro_expires_at: null,
+              daily_speaking_limit: 10,
+              is_blocked: true,
+            },
+            usage: {
+              usedSecondsToday: 0,
+              usedMinutesToday: 0,
+              limitMinutes: 10,
+              remainingMinutes: 0,
+              canSpeak: false,
+              isPro: false,
+              expiresAt: null,
+            },
+            blockedError: data.error || 'Your account has been blocked.',
+          };
+        }
       }
     } catch (e) {
       console.warn('Subscription fetchProfile fallback:', e);
     }
 
-    // Default fallback
+    // Safe non-privileged fallback
     const fallbackProfile: UserSubscriptionProfile = {
       user_id: userId,
       email,
       display_name: displayName || email.split('@')[0],
       plan: 'free',
-      role: email.toLowerCase().includes('admin') ? 'admin' : 'user',
+      role: 'user',
       created_at: new Date().toISOString(),
       pro_started_at: null,
       pro_expires_at: null,
@@ -78,33 +134,79 @@ export const SubscriptionService = {
     return { profile: fallbackProfile, usage: fallbackUsage };
   },
 
-  // Submit payment request
+  // Real activity heartbeat
+  async sendHeartbeat(params?: { isLogin?: boolean; wordsLearnedCount?: number }): Promise<{
+    ok: boolean;
+    isBlocked?: boolean;
+  }> {
+    try {
+      const headers = await getAuthHeaders(true);
+      if (!headers['Authorization']) return { ok: false };
+      const res = await fetch('/api/activity/heartbeat', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(params || {}),
+      });
+      if (res.status === 403) {
+        const data = await res.json().catch(() => null);
+        if (data?.isBlocked) return { ok: false, isBlocked: true };
+      }
+      return { ok: res.ok };
+    } catch {
+      return { ok: false };
+    }
+  },
+
+  // Sync learning event (speaking session / words learned)
+  async recordActivityEvent(params: {
+    type: 'speaking_session' | 'words_learned';
+    topic?: string;
+    durationSeconds?: number;
+    score?: number;
+    wordsLearnedCount?: number;
+  }): Promise<void> {
+    try {
+      const headers = await getAuthHeaders(true);
+      if (!headers['Authorization']) return;
+      await fetch('/api/activity/event', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(params),
+      });
+    } catch {
+      // Non-blocking telemetry sync
+    }
+  },
+
+  // Submit payment request (supports optional receipt image Data URL)
   async submitPaymentRequest(params: {
-    userId: string;
-    email: string;
     userName: string;
     paymentMethod: 'card' | 'click' | 'payme' | 'uzum';
     senderPhone: string;
     transactionRef?: string;
     notes?: string;
+    receiptDataUrl?: string;
   }): Promise<{ success: boolean; message: string; request?: SubscriptionPaymentRequest }> {
+    const headers = await getAuthHeaders(true);
     const res = await fetch('/api/subscription/request', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify(params),
     });
 
     const data = await res.json();
     if (!res.ok) {
-      throw new Error(data.error || 'To\'lov arizasini yuborishda xatolik yuz berdi');
+      throw new Error(data.error || "To'lov arizasini yuborishda xatolik yuz berdi");
     }
     return data;
   },
 
-  // Get user's payment requests
-  async getMyRequests(userId: string): Promise<SubscriptionPaymentRequest[]> {
+  // Get authenticated user's payment requests
+  async getMyRequests(): Promise<SubscriptionPaymentRequest[]> {
     try {
-      const res = await fetch(`/api/subscription/my-requests?userId=${encodeURIComponent(userId)}`);
+      const headers = await getAuthHeaders(false);
+      if (!headers['Authorization']) return [];
+      const res = await fetch('/api/subscription/my-requests', { headers });
       if (res.ok) {
         const data = await res.json();
         return data.requests || [];
@@ -115,13 +217,16 @@ export const SubscriptionService = {
     return [];
   },
 
-  // Get user's speaking usage
-  async getSpeakingUsage(userId: string): Promise<SpeakingUsageStatus> {
+  // Get authenticated user's speaking usage
+  async getSpeakingUsage(): Promise<SpeakingUsageStatus> {
     try {
-      const res = await fetch(`/api/subscription/speaking-usage?userId=${encodeURIComponent(userId)}`);
-      if (res.ok) {
-        const data = await res.json();
-        return data.usage;
+      const headers = await getAuthHeaders(false);
+      if (headers['Authorization']) {
+        const res = await fetch('/api/subscription/speaking-usage', { headers });
+        if (res.ok) {
+          const data = await res.json();
+          return data.usage;
+        }
       }
     } catch (e) {
       console.warn('Failed to get speaking usage:', e);
@@ -138,12 +243,14 @@ export const SubscriptionService = {
   },
 
   // Increment usage
-  async incrementUsage(userId: string, seconds: number): Promise<SpeakingUsageStatus | null> {
+  async incrementUsage(seconds: number): Promise<SpeakingUsageStatus | null> {
     try {
+      const headers = await getAuthHeaders(true);
+      if (!headers['Authorization']) return null;
       const res = await fetch('/api/subscription/speaking-usage/increment', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ userId, seconds }),
+        headers,
+        body: JSON.stringify({ seconds }),
       });
       if (res.ok) {
         const data = await res.json();
@@ -156,18 +263,21 @@ export const SubscriptionService = {
   },
 
   // Admin: Get overview stats
-  async getAdminOverview() {
-    const res = await fetch('/api/admin/overview');
-    if (!res.ok) throw new Error('Admin statistikani olishda xatolik');
-    return res.json();
+  async getAdminOverview(): Promise<AdminOverviewData> {
+    const headers = await getAuthHeaders(false);
+    const res = await fetch('/api/admin/overview', { headers });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Admin statistikani olishda xatolik');
+    return data as AdminOverviewData;
   },
 
   // Admin: Get all users
-  async getAdminUsers(): Promise<UserSubscriptionProfile[]> {
-    const res = await fetch('/api/admin/users');
-    if (!res.ok) throw new Error('Foydalanuvchilarni olishda xatolik');
-    const data = await res.json();
-    return data.users || [];
+  async getAdminUsers(): Promise<{ users: UserSubscriptionProfile[]; dataSource: 'supabase' | 'local' }> {
+    const headers = await getAuthHeaders(false);
+    const res = await fetch('/api/admin/users', { headers });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Foydalanuvchilarni olishda xatolik');
+    return { users: data.users || [], dataSource: data.dataSource || 'local' };
   },
 
   // Admin: Update user
@@ -177,54 +287,95 @@ export const SubscriptionService = {
       plan?: 'free' | 'pro';
       role?: 'user' | 'admin';
       is_blocked?: boolean;
+      blocked_reason?: string | null;
       durationDaysToAdd?: number;
       daily_speaking_limit?: number;
       pro_expires_at?: string | null;
+      actionMode?: 'activate' | 'extend' | 'remove';
     }
   ): Promise<UserSubscriptionProfile> {
+    const headers = await getAuthHeaders(true);
     const res = await fetch(`/api/admin/users/${encodeURIComponent(userId)}/update`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify(updates),
     });
-    const data = await res.json();
+    const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.error || 'Foydalanuvchini yangilashda xatolik');
     return data.user;
   },
 
-  // Admin: Get all requests
+  // Admin: Get all payment requests
   async getAdminRequests(): Promise<SubscriptionPaymentRequest[]> {
-    const res = await fetch('/api/admin/requests');
-    if (!res.ok) throw new Error('Arizalarni olishda xatolik');
-    const data = await res.json();
+    const headers = await getAuthHeaders(false);
+    const res = await fetch('/api/admin/requests', { headers });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Arizalarni olishda xatolik');
     return data.requests || [];
+  },
+
+  // Admin: Fetch private receipt image securely as a temporary Blob URL
+  async fetchAdminReceiptUrl(requestId: string): Promise<string> {
+    const headers = await getAuthHeaders(false);
+    const res = await fetch(`/api/admin/requests/${encodeURIComponent(requestId)}/receipt`, {
+      headers,
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      throw new Error(data.error || 'Chek rasmini yuklab bo\'lmadi.');
+    }
+    const blob = await res.blob();
+    return URL.createObjectURL(blob);
   },
 
   // Admin: Review request
   async adminReviewRequest(
     requestId: string,
     status: 'approved' | 'rejected',
-    reviewedBy: string,
-    durationDays: number = 30
+    options?: { durationDays?: number; rejectionReason?: string }
   ) {
+    const headers = await getAuthHeaders(true);
     const res = await fetch(`/api/admin/requests/${encodeURIComponent(requestId)}/review`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ status, reviewedBy, durationDays }),
+      headers,
+      body: JSON.stringify({
+        status,
+        durationDays: options?.durationDays ?? 30,
+        rejectionReason: options?.rejectionReason,
+      }),
     });
-    const data = await res.json();
+    const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.error || 'Arizani tasdiqlashda xatolik');
     return data;
   },
 
+  // Admin: Analytics
+  async getAdminAnalytics(): Promise<AdminAnalyticsData> {
+    const headers = await getAuthHeaders(false);
+    const res = await fetch('/api/admin/analytics', { headers });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Analitika ma\'lumotlarini olishda xatolik');
+    return data as AdminAnalyticsData;
+  },
+
+  // Admin: Audit Logs
+  async getAdminAuditLogs(): Promise<AdminAuditLog[]> {
+    const headers = await getAuthHeaders(false);
+    const res = await fetch('/api/admin/audit-logs', { headers });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Audit loglarni olishda xatolik');
+    return data.logs || [];
+  },
+
   // Admin: Update settings
   async adminUpdateSettings(settings: Partial<PlatformSettings>): Promise<PlatformSettings> {
+    const headers = await getAuthHeaders(true);
     const res = await fetch('/api/admin/settings', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify(settings),
     });
-    const data = await res.json();
+    const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.error || 'Sozlamalarni saqlashda xatolik');
     return data.settings;
   },

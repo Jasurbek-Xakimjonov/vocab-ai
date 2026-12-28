@@ -5,22 +5,15 @@
     "free_daily_speaking_limit_minutes": 10,
     "payment_card_number": "8600 4904 1234 5678",
     "payment_card_holder": "VOCABAI EDUCATION MCHJ",
-    "payment_phone": "+998 90 123 45 67"
+    "payment_phone": "+998 90 123 45 67",
+    "payment_instructions": "Karta raqamiga to'lov qiling, chek rasmini yuklang va telefon raqamingizni qoldiring.",
+    "support_telegram": "@vocabai_support"
   },
-  "users": {
-    "test_u1": {
-      "user_id": "test_u1",
-      "email": "student@vocabai.uz",
-      "display_name": "Student Test",
-      "plan": "pro",
-      "role": "admin",
-      "created_at": "2026-10-06T16:11:48.303Z",
-      "pro_started_at": "2026-10-06T16:11:57.609Z",
-      "pro_expires_at": "2026-11-05T16:11:57.609Z",
-      "daily_speaking_limit": 10,
-      "is_blocked": false
-    }
-  },
+  "users": {},
   "payment_requests": [],
-  "daily_speaking_usage": {}
+  "daily_speaking_usage": {},
+  "daily_active_users": {},
+  "audit_logs": [],
+  "recent_events": [],
+  "speaking_sessions": []
 }

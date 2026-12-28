@@ -4,9 +4,246 @@ import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI, Type, ThinkingLevel } from '@google/genai';
-import { platformStore } from './serverPlatformStore.js';
+import { createClient, SupabaseClient } from '@supabase/supabase-js';
+import {
+  platformStore,
+  enrichUserProfile,
+  buildDailyChart,
+  UserSubscriptionProfile,
+} from './serverPlatformStore.js';
 
 dotenv.config();
+
+// Server-side Supabase helpers (NEVER expose service role key to client)
+const SUPABASE_URL = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '';
+const SUPABASE_ANON_KEY =
+  process.env.VITE_SUPABASE_PUBLISHABLE_KEY || process.env.VITE_SUPABASE_ANON_KEY || '';
+const SUPABASE_SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || '';
+
+function getSupabasePublicClient(): SupabaseClient | null {
+  if (!SUPABASE_URL || !SUPABASE_ANON_KEY || SUPABASE_ANON_KEY.includes('USE_THE_SUPABASE')) {
+    return null;
+  }
+  return createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
+}
+
+function getSupabasePrivilegedClient(userAccessToken?: string): SupabaseClient | null {
+  if (!SUPABASE_URL) return null;
+  if (SUPABASE_SERVICE_ROLE_KEY) {
+    return createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, {
+      auth: { persistSession: false, autoRefreshToken: false },
+    });
+  }
+  if (userAccessToken && SUPABASE_ANON_KEY && !SUPABASE_ANON_KEY.includes('USE_THE_SUPABASE')) {
+    return createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
+      auth: { persistSession: false, autoRefreshToken: false },
+      global: { headers: { Authorization: `Bearer ${userAccessToken}` } },
+    });
+  }
+  return null;
+}
+
+interface AuthenticatedUser {
+  id: string;
+  email: string;
+  name: string;
+  token: string;
+  isAdmin: boolean;
+  isBlocked: boolean;
+  role: 'user' | 'admin';
+}
+
+function extractBearerToken(req: express.Request): string | null {
+  const header = req.headers.authorization;
+  if (!header || typeof header !== 'string') return null;
+  const match = header.match(/^Bearer\s+(.+)$/i);
+  return match ? match[1].trim() : null;
+}
+
+async function resolveAuthUser(req: express.Request): Promise<AuthenticatedUser | null> {
+  const token = extractBearerToken(req);
+  if (!token) return null;
+
+  const supa = getSupabasePublicClient();
+  if (!supa) return null;
+
+  try {
+    const { data, error } = await supa.auth.getUser(token);
+    if (error || !data?.user) return null;
+
+    const u = data.user;
+    const email = u.email || '';
+    const name =
+      (u.user_metadata?.name as string) ||
+      (u.user_metadata?.full_name as string) ||
+      email.split('@')[0] ||
+      'User';
+
+    let role: 'user' | 'admin' = platformStore.isEnvAdminEmail(email) ? 'admin' : 'user';
+    let isBlocked = false;
+
+    // Check authoritative Supabase profiles table if accessible
+    const scoped = getSupabasePrivilegedClient(token);
+    if (scoped) {
+      try {
+        const { data: profileRow } = await scoped
+          .from('profiles')
+          .select('role, is_blocked')
+          .eq('id', u.id)
+          .maybeSingle();
+
+        if (profileRow) {
+          if (profileRow.role === 'admin') role = 'admin';
+          if (profileRow.is_blocked) isBlocked = true;
+        }
+      } catch {
+        // Table or columns may not be migrated yet; fall back to server store below
+      }
+    }
+
+    // Sync with local store (also checks local block/admin overrides)
+    const localProfile = platformStore.getUser(u.id);
+    if (localProfile) {
+      if (localProfile.is_blocked) isBlocked = true;
+      if (localProfile.role === 'admin' && !platformStore.isEnvAdminEmail(email)) {
+        // Keep local admin role only if explicitly granted in store / DB
+        role = role === 'admin' ? 'admin' : localProfile.role;
+      }
+    }
+
+    return {
+      id: u.id,
+      email,
+      name,
+      token,
+      role,
+      isAdmin: role === 'admin' && !isBlocked,
+      isBlocked,
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function requireAuth(
+  req: express.Request,
+  res: express.Response,
+  next: express.NextFunction
+) {
+  const authUser = await resolveAuthUser(req);
+  if (!authUser) {
+    return res.status(401).json({
+      error: "Tizimga kirish talab qilinadi (Unauthorized).",
+    });
+  }
+  if (authUser.isBlocked) {
+    return res.status(403).json({
+      error: "Your account has been blocked.",
+      isBlocked: true,
+    });
+  }
+  (req as any).authUser = authUser;
+  next();
+}
+
+async function requireAdmin(
+  req: express.Request,
+  res: express.Response,
+  next: express.NextFunction
+) {
+  const authUser = await resolveAuthUser(req);
+  if (!authUser) {
+    return res.status(401).json({
+      error: "Admin paneliga kirish uchun tizimga kiring (Unauthorized).",
+    });
+  }
+  if (authUser.isBlocked) {
+    return res.status(403).json({
+      error: "Your account has been blocked.",
+      isBlocked: true,
+    });
+  }
+  if (!authUser.isAdmin) {
+    return res.status(403).json({
+      error: "Sizda administrator huquqi yo'q (Forbidden).",
+    });
+  }
+  (req as any).authUser = authUser;
+  next();
+}
+
+// Helper: Fetch profiles from Supabase if available & accessible by admin
+async function tryFetchSupabaseProfiles(token: string): Promise<UserSubscriptionProfile[] | null> {
+  const client = getSupabasePrivilegedClient(token);
+  if (!client) return null;
+  try {
+    const { data, error } = await client
+      .from('profiles')
+      .select('id, user_id, email, name, display_name, plan, role, created_at, pro_started_at, pro_expires_at, daily_speaking_limit, is_blocked, blocked_at, blocked_reason, last_active_at, last_login_at, speaking_sessions_count, words_learned_count')
+      .order('created_at', { ascending: false });
+
+    if (error || !data || data.length === 0) return null;
+
+    return data.map((row: any) =>
+      enrichUserProfile({
+        user_id: row.id || row.user_id,
+        email: row.email || '',
+        display_name: row.display_name || row.name || (row.email || '').split('@')[0] || 'User',
+        plan: row.plan === 'pro' ? 'pro' : 'free',
+        role: row.role === 'admin' ? 'admin' : 'user',
+        created_at: row.created_at || new Date().toISOString(),
+        pro_started_at: row.pro_started_at || null,
+        pro_expires_at: row.pro_expires_at || null,
+        daily_speaking_limit: Number(row.daily_speaking_limit) || 10,
+        is_blocked: Boolean(row.is_blocked),
+        blocked_at: row.blocked_at || null,
+        blocked_reason: row.blocked_reason || null,
+        last_active_at: row.last_active_at || null,
+        last_login_at: row.last_login_at || null,
+        speaking_sessions_count: Number(row.speaking_sessions_count) || 0,
+        words_learned_count: Number(row.words_learned_count) || 0,
+      })
+    );
+  } catch {
+    return null;
+  }
+}
+
+// Helper: Mirror user profile changes to Supabase if configured
+async function syncProfileToSupabase(
+  token: string,
+  userId: string,
+  payload: Record<string, any>
+): Promise<void> {
+  const client = getSupabasePrivilegedClient(token);
+  if (!client) return;
+  try {
+    await client.from('profiles').update(payload).eq('id', userId);
+  } catch {
+    // Graceful fallback when Supabase migration not yet applied
+  }
+}
+
+async function syncAuditLogToSupabase(
+  token: string,
+  entry: {
+    admin_id: string;
+    admin_email: string;
+    action: string;
+    target_user_id: string | null;
+    details: string;
+  }
+): Promise<void> {
+  const client = getSupabasePrivilegedClient(token);
+  if (!client) return;
+  try {
+    await client.from('admin_audit_logs').insert(entry);
+  } catch {
+    // Graceful fallback when table not yet migrated
+  }
+}
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -257,7 +494,7 @@ Format guidelines:
 });
 
 // ========================================================
-// SUBSCRIPTION & USER PROFILE APIS
+// SUBSCRIPTION, ACTIVITY & USER PROFILE APIS
 // ========================================================
 
 // Get public platform configuration & pricing
@@ -274,15 +511,43 @@ app.get('/api/subscription/config', (req, res) => {
 });
 
 // Authenticated user subscription profile verification (Authoritative Source of Truth)
-app.post('/api/subscription/profile', (req, res) => {
+app.post('/api/subscription/profile', async (req, res) => {
   try {
-    const { userId, email, displayName } = req.body;
-    if (!userId || !email) {
-      return res.status(400).json({ error: 'userId and email are required.' });
+    const authUser = await resolveAuthUser(req);
+    const { displayName, isLogin } = req.body || {};
+
+    if (!authUser) {
+      return res.status(401).json({
+        error: "Tizimga kirish talab qilinadi (Unauthorized).",
+      });
     }
 
-    const profile = platformStore.upsertUser(userId, email, displayName);
-    const usage = platformStore.getSpeakingUsage(userId);
+    const profile = platformStore.upsertUser(
+      authUser.id,
+      authUser.email,
+      displayName || authUser.name,
+      {
+        recordLogin: Boolean(isLogin),
+        forcedRole: authUser.role === 'admin' ? 'admin' : undefined,
+      }
+    );
+
+    if (profile.is_blocked || authUser.isBlocked) {
+      return res.status(403).json({
+        error: 'Your account has been blocked.',
+        isBlocked: true,
+        profile,
+      });
+    }
+
+    // Best-effort sync of login/active timestamp to Supabase
+    const nowIso = new Date().toISOString();
+    syncProfileToSupabase(authUser.token, authUser.id, {
+      last_active_at: nowIso,
+      ...(isLogin ? { last_login_at: nowIso } : {}),
+    });
+
+    const usage = platformStore.getSpeakingUsage(authUser.id);
 
     res.json({
       success: true,
@@ -294,44 +559,130 @@ app.post('/api/subscription/profile', (req, res) => {
   }
 });
 
-// User submits payment request (Click, Payme, Uzum, Card)
-app.post('/api/subscription/request', (req, res) => {
+// Real activity heartbeat (updates online status & daily active users)
+app.post('/api/activity/heartbeat', requireAuth, async (req, res) => {
   try {
-    const { userId, email, userName, paymentMethod, senderPhone, transactionRef, notes } = req.body;
-    if (!userId || !email || !senderPhone) {
-      return res.status(400).json({ error: 'Foydalanuvchi ma\'lumotlari va telefon raqami talab qilinadi.' });
+    const authUser = (req as any).authUser as AuthenticatedUser;
+    const { isLogin = false, wordsLearnedCount } = req.body || {};
+
+    const profile = platformStore.recordHeartbeat(
+      authUser.id,
+      authUser.email,
+      authUser.name,
+      Boolean(isLogin)
+    );
+
+    if (typeof wordsLearnedCount === 'number' && Number.isFinite(wordsLearnedCount)) {
+      platformStore.syncWordsLearned(authUser.id, wordsLearnedCount);
     }
 
-    const request = platformStore.addPaymentRequest({
-      userId,
-      email,
-      userName: userName || email.split('@')[0],
-      paymentMethod: paymentMethod || 'card',
-      senderPhone,
-      transactionRef,
-      notes,
-    });
+    const nowIso = new Date().toISOString();
+    const todayDate = nowIso.split('T')[0];
+    const supa = getSupabasePrivilegedClient(authUser.token);
+    if (supa) {
+      try {
+        await supa.from('profiles').update({
+          last_active_at: nowIso,
+          ...(isLogin ? { last_login_at: nowIso } : {}),
+          ...(typeof wordsLearnedCount === 'number' && Number.isFinite(wordsLearnedCount)
+            ? { words_learned_count: Math.max(0, Math.floor(wordsLearnedCount)) }
+            : {}),
+        }).eq('id', authUser.id);
+        await supa.from('user_activity_daily').upsert(
+          { user_id: authUser.id, activity_date: todayDate, last_seen_at: nowIso },
+          { onConflict: 'user_id,activity_date' }
+        );
+      } catch {
+        // Ignore if migration hasn't been executed yet
+      }
+    }
 
     res.json({
       success: true,
-      message: 'To\'lov arizangiz qabul qilindi! Administrator tekshiruvidan so\'ng 30 kunlik PRO faollashadi.',
-      request,
+      last_active_at: profile.last_active_at,
+      online_status: profile.online_status,
+      is_blocked: profile.is_blocked,
     });
   } catch (error: any) {
     res.status(500).json({ error: error?.message || 'Server error' });
   }
 });
 
-// User views their own payment requests
-app.get('/api/subscription/my-requests', (req, res) => {
+// Sync real speaking session or words learned events
+app.post('/api/activity/event', requireAuth, async (req, res) => {
   try {
-    const { userId } = req.query;
-    if (!userId || typeof userId !== 'string') {
-      return res.status(400).json({ error: 'userId is required' });
+    const authUser = (req as any).authUser as AuthenticatedUser;
+    const { type, topic, durationSeconds, score, wordsLearnedCount } = req.body || {};
+
+    if (type === 'speaking_session') {
+      platformStore.recordSpeakingSession(
+        authUser.id,
+        typeof topic === 'string' ? topic : 'AI Speaking',
+        Number(durationSeconds) || 0,
+        typeof score === 'number' ? score : undefined
+      );
+      const updated = platformStore.getUser(authUser.id);
+      if (updated) {
+        syncProfileToSupabase(authUser.token, authUser.id, {
+          speaking_sessions_count: updated.speaking_sessions_count || 0,
+          last_active_at: new Date().toISOString(),
+        });
+      }
+    } else if (type === 'words_learned' && typeof wordsLearnedCount === 'number') {
+      platformStore.syncWordsLearned(authUser.id, wordsLearnedCount);
+      syncProfileToSupabase(authUser.token, authUser.id, {
+        words_learned_count: Math.max(0, Math.floor(wordsLearnedCount)),
+        last_active_at: new Date().toISOString(),
+      });
     }
 
+    res.json({ success: true });
+  } catch (error: any) {
+    res.status(500).json({ error: error?.message || 'Server error' });
+  }
+});
+
+// User submits payment request with optional private receipt image
+app.post('/api/subscription/request', requireAuth, (req, res) => {
+  try {
+    const authUser = (req as any).authUser as AuthenticatedUser;
+    const { userName, paymentMethod, senderPhone, transactionRef, notes, receiptDataUrl } = req.body || {};
+    if (!senderPhone || String(senderPhone).trim().length < 7) {
+      return res.status(400).json({ error: "To'liq telefon raqami talab qilinadi." });
+    }
+
+    const allowedMethods = ['card', 'click', 'payme', 'uzum'] as const;
+    const safeMethod = allowedMethods.includes(paymentMethod) ? paymentMethod : 'card';
+
+    const request = platformStore.addPaymentRequest({
+      userId: authUser.id,
+      email: authUser.email,
+      userName: String(userName || authUser.name).slice(0, 100),
+      paymentMethod: safeMethod,
+      senderPhone: String(senderPhone).trim().slice(0, 40),
+      transactionRef: transactionRef ? String(transactionRef).trim().slice(0, 120) : undefined,
+      notes: notes ? String(notes).trim().slice(0, 500) : undefined,
+      receiptDataUrl: typeof receiptDataUrl === 'string' && receiptDataUrl.length > 0 ? receiptDataUrl : undefined,
+    });
+
+    res.json({
+      success: true,
+      message: "To'lov arizangiz qabul qilindi! Administrator tekshiruvidan so'ng PRO faollashadi.",
+      request: { ...request, receipt_path: undefined },
+    });
+  } catch (error: any) {
+    res.status(400).json({ error: error?.message || 'Server error' });
+  }
+});
+
+// User views ONLY their own payment requests
+app.get('/api/subscription/my-requests', requireAuth, (req, res) => {
+  try {
+    const authUser = (req as any).authUser as AuthenticatedUser;
     const allRequests = platformStore.getPaymentRequests();
-    const userRequests = allRequests.filter((r) => r.user_id === userId);
+    const userRequests = allRequests
+      .filter((r) => r.user_id === authUser.id)
+      .map((r) => ({ ...r, receipt_path: undefined }));
 
     res.json({
       success: true,
@@ -342,15 +693,11 @@ app.get('/api/subscription/my-requests', (req, res) => {
   }
 });
 
-// Query user's current daily speaking usage status
-app.get('/api/subscription/speaking-usage', (req, res) => {
+// Query authenticated user's current daily speaking usage status
+app.get('/api/subscription/speaking-usage', requireAuth, (req, res) => {
   try {
-    const { userId } = req.query;
-    if (!userId || typeof userId !== 'string') {
-      return res.status(400).json({ error: 'userId is required' });
-    }
-
-    const usage = platformStore.getSpeakingUsage(userId);
+    const authUser = (req as any).authUser as AuthenticatedUser;
+    const usage = platformStore.getSpeakingUsage(authUser.id);
     res.json({
       success: true,
       usage,
@@ -360,15 +707,13 @@ app.get('/api/subscription/speaking-usage', (req, res) => {
   }
 });
 
-// Safely increment speaking duration
-app.post('/api/subscription/speaking-usage/increment', (req, res) => {
+// Safely increment authenticated user's speaking duration
+app.post('/api/subscription/speaking-usage/increment', requireAuth, (req, res) => {
   try {
-    const { userId, seconds = 30 } = req.body;
-    if (!userId) {
-      return res.status(400).json({ error: 'userId is required' });
-    }
-
-    const usage = platformStore.incrementSpeakingUsage(userId, Number(seconds));
+    const authUser = (req as any).authUser as AuthenticatedUser;
+    const { seconds = 30 } = req.body || {};
+    const safeSeconds = Math.max(0, Math.min(600, Number(seconds) || 0));
+    const usage = platformStore.incrementSpeakingUsage(authUser.id, safeSeconds);
     res.json({
       success: true,
       usage,
@@ -379,53 +724,249 @@ app.post('/api/subscription/speaking-usage/increment', (req, res) => {
 });
 
 // ========================================================
-// ADMIN APIS
+// ADMIN APIS (STRICTLY AUTHENTICATED + ADMIN ROLE ONLY)
 // ========================================================
 
-// Admin Overview
-app.get('/api/admin/overview', (req, res) => {
+// Admin Overview (real computed data from Supabase when available, else server store)
+app.get('/api/admin/overview', requireAdmin, async (req, res) => {
   try {
-    const overview = platformStore.getAdminOverview();
+    const authUser = (req as any).authUser as AuthenticatedUser;
+    const localOverview = platformStore.getAdminOverview();
+    const supaProfiles = await tryFetchSupabaseProfiles(authUser.token);
+
+    if (supaProfiles && supaProfiles.length > 0) {
+      // Merge Supabase profiles with local heartbeat/stats when newer
+      const mergedMap = new Map<string, UserSubscriptionProfile>();
+      for (const u of supaProfiles) mergedMap.set(u.user_id, u);
+      for (const lu of platformStore.getAllUsers()) {
+        const existing = mergedMap.get(lu.user_id);
+        if (!existing) {
+          mergedMap.set(lu.user_id, lu);
+        } else {
+          const luActive = lu.last_active_at ? new Date(lu.last_active_at).getTime() : 0;
+          const exActive = existing.last_active_at ? new Date(existing.last_active_at).getTime() : 0;
+          mergedMap.set(
+            lu.user_id,
+            enrichUserProfile({
+              ...existing,
+              last_active_at: luActive > exActive ? lu.last_active_at : existing.last_active_at,
+              last_login_at: existing.last_login_at || lu.last_login_at,
+              speaking_sessions_count: Math.max(
+                existing.speaking_sessions_count || 0,
+                lu.speaking_sessions_count || 0
+              ),
+              words_learned_count: Math.max(
+                existing.words_learned_count || 0,
+                lu.words_learned_count || 0
+              ),
+            })
+          );
+        }
+      }
+
+      const users = Array.from(mergedMap.values());
+      const now = Date.now();
+      const dayAgo = now - 24 * 60 * 60 * 1000;
+      const weekAgo = now - 7 * 24 * 60 * 60 * 1000;
+      const monthAgo = now - 30 * 24 * 60 * 60 * 1000;
+
+      const dailyActiveMap: Record<string, string[]> = {};
+      for (const day of localOverview.dailyActiveChart) {
+        dailyActiveMap[day.date] = [];
+      }
+      for (const u of users) {
+        if (u.last_active_at) {
+          const dKey = u.last_active_at.split('T')[0];
+          if (!dailyActiveMap[dKey]) dailyActiveMap[dKey] = [];
+          if (!dailyActiveMap[dKey].includes(u.user_id)) {
+            dailyActiveMap[dKey].push(u.user_id);
+          }
+        }
+      }
+
+      const proUsers = users.filter((u) => u.is_pro_active).length;
+
+      return res.json({
+        success: true,
+        ...localOverview,
+        totalUsers: users.length,
+        onlineNow: users.filter((u) => u.online_status === 'online').length,
+        offlineUsers: users.filter((u) => u.online_status === 'offline').length,
+        proUsers,
+        expiringSoonPro: users.filter((u) => u.is_pro_expiring_soon).length,
+        expiredPro: users.filter((u) => u.is_pro_expired).length,
+        freeUsers: users.length - proUsers,
+        blockedUsers: users.filter((u) => u.is_blocked).length,
+        totalSpeakingSessions: Math.max(
+          localOverview.totalSpeakingSessions,
+          users.reduce((s, u) => s + (u.speaking_sessions_count || 0), 0)
+        ),
+        totalWordsLearned: users.reduce((s, u) => s + (u.words_learned_count || 0), 0),
+        todayActive: users.filter((u) => u.last_active_at && new Date(u.last_active_at).getTime() >= dayAgo).length,
+        todayVisitors: users.filter((u) => u.last_active_at && new Date(u.last_active_at).getTime() >= dayAgo).length,
+        weekActive: users.filter((u) => u.last_active_at && new Date(u.last_active_at).getTime() >= weekAgo).length,
+        monthActive: users.filter((u) => u.last_active_at && new Date(u.last_active_at).getTime() >= monthAgo).length,
+        newUsersToday: users.filter((u) => new Date(u.created_at).getTime() >= dayAgo).length,
+        newUsersWeek: users.filter((u) => new Date(u.created_at).getTime() >= weekAgo).length,
+        newUsersMonth: users.filter((u) => new Date(u.created_at).getTime() >= monthAgo).length,
+        dailyActiveChart: buildDailyChart(dailyActiveMap, users),
+        dataSource: 'supabase',
+      });
+    }
+
     res.json({
       success: true,
-      ...overview,
+      ...localOverview,
     });
   } catch (error: any) {
     res.status(500).json({ error: error?.message || 'Server error' });
   }
 });
 
-// Admin: Get all users
-app.get('/api/admin/users', (req, res) => {
+// Admin: Get all users (never exposes passwords)
+app.get('/api/admin/users', requireAdmin, async (req, res) => {
   try {
-    const users = platformStore.getAllUsers();
+    const authUser = (req as any).authUser as AuthenticatedUser;
+    const localUsers = platformStore.getAllUsers();
+    const supaProfiles = await tryFetchSupabaseProfiles(authUser.token);
+
+    if (supaProfiles && supaProfiles.length > 0) {
+      const mergedMap = new Map<string, UserSubscriptionProfile>();
+      for (const u of supaProfiles) mergedMap.set(u.user_id, u);
+      for (const lu of localUsers) {
+        const existing = mergedMap.get(lu.user_id);
+        if (!existing) {
+          mergedMap.set(lu.user_id, lu);
+        } else {
+          const luActive = lu.last_active_at ? new Date(lu.last_active_at).getTime() : 0;
+          const exActive = existing.last_active_at ? new Date(existing.last_active_at).getTime() : 0;
+          mergedMap.set(
+            lu.user_id,
+            enrichUserProfile({
+              ...existing,
+              last_active_at: luActive > exActive ? lu.last_active_at : existing.last_active_at,
+              last_login_at: existing.last_login_at || lu.last_login_at,
+              speaking_sessions_count: Math.max(
+                existing.speaking_sessions_count || 0,
+                lu.speaking_sessions_count || 0
+              ),
+              words_learned_count: Math.max(
+                existing.words_learned_count || 0,
+                lu.words_learned_count || 0
+              ),
+            })
+          );
+        }
+      }
+      const merged = Array.from(mergedMap.values()).sort(
+        (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
+      );
+      return res.json({ success: true, users: merged, dataSource: 'supabase' });
+    }
+
     res.json({
       success: true,
-      users,
+      users: localUsers,
+      dataSource: 'local',
     });
   } catch (error: any) {
     res.status(500).json({ error: error?.message || 'Server error' });
   }
 });
 
-// Admin: Update user profile (grant/revoke PRO, change role, block/unblock, set limit)
-app.post('/api/admin/users/:userId/update', (req, res) => {
+// Admin: Update user profile (Activate/Extend/Remove PRO, block/unblock, set limit)
+app.post('/api/admin/users/:userId/update', requireAdmin, async (req, res) => {
   try {
+    const authUser = (req as any).authUser as AuthenticatedUser;
     const { userId } = req.params;
-    const { plan, role, is_blocked, durationDaysToAdd, daily_speaking_limit, pro_expires_at } = req.body;
+    const {
+      plan,
+      role,
+      is_blocked,
+      blocked_reason,
+      durationDaysToAdd,
+      daily_speaking_limit,
+      pro_expires_at,
+      actionMode,
+    } = req.body || {};
+
+    // Prevent admin from accidentally blocking or demoting themselves
+    if (userId === authUser.id && (is_blocked === true || role === 'user')) {
+      return res.status(400).json({
+        error: "O'zingizning admin hisobingizni bloklash yoki huquqini olib tashlash mumkin emas.",
+      });
+    }
+
+    // Ensure user exists locally if coming from Supabase
+    if (!platformStore.getUser(userId)) {
+      const supaProfiles = await tryFetchSupabaseProfiles(authUser.token);
+      const match = supaProfiles?.find((u) => u.user_id === userId);
+      if (match) {
+        platformStore.upsertUser(match.user_id, match.email, match.display_name, {
+          forcedRole: match.role,
+        });
+      }
+    }
 
     const updated = platformStore.updateUser(userId, {
       plan,
       role,
       is_blocked,
+      blocked_reason,
       durationDaysToAdd,
       daily_speaking_limit,
       pro_expires_at,
+      actionMode,
     });
 
     if (!updated) {
       return res.status(404).json({ error: 'Foydalanuvchi topilmadi' });
     }
+
+    // Mirror to Supabase profiles
+    await syncProfileToSupabase(authUser.token, userId, {
+      plan: updated.plan,
+      pro_started_at: updated.pro_started_at,
+      pro_expires_at: updated.pro_expires_at,
+      daily_speaking_limit: updated.daily_speaking_limit,
+      is_blocked: updated.is_blocked,
+      blocked_at: updated.blocked_at,
+      blocked_reason: updated.blocked_reason,
+      ...(role !== undefined ? { role: updated.role } : {}),
+    });
+
+    // Write Audit Log
+    let action = 'Admin updated user';
+    let details = `Updated profile for ${updated.email}`;
+    if (actionMode === 'activate') {
+      action = 'Admin activated PRO';
+      details = `Activated PRO for ${updated.email} (${durationDaysToAdd || 30} days)`;
+    } else if (actionMode === 'extend') {
+      action = 'Admin extended PRO';
+      details = `Extended PRO for ${updated.email} (+${durationDaysToAdd || 30} days)`;
+    } else if (actionMode === 'remove' || plan === 'free') {
+      action = 'Admin removed PRO';
+      details = `Removed PRO plan for ${updated.email}`;
+    } else if (is_blocked === true) {
+      action = 'Admin blocked user';
+      details = `Blocked ${updated.email}${blocked_reason ? `: ${blocked_reason}` : ''}`;
+    } else if (is_blocked === false) {
+      action = 'Admin unblocked user';
+      details = `Unblocked ${updated.email}`;
+    } else if (daily_speaking_limit !== undefined) {
+      action = 'Admin updated speaking limit';
+      details = `Set daily limit to ${updated.daily_speaking_limit} min for ${updated.email}`;
+    }
+
+    const logEntry = {
+      admin_id: authUser.id,
+      admin_email: authUser.email,
+      action,
+      target_user_id: userId,
+      details,
+    };
+    platformStore.addAuditLog(logEntry);
+    await syncAuditLogToSupabase(authUser.token, logEntry);
 
     res.json({
       success: true,
@@ -436,10 +977,13 @@ app.post('/api/admin/users/:userId/update', (req, res) => {
   }
 });
 
-// Admin: Get all payment requests
-app.get('/api/admin/requests', (req, res) => {
+// Admin: Get all payment requests & history
+app.get('/api/admin/requests', requireAdmin, (req, res) => {
   try {
-    const requests = platformStore.getPaymentRequests();
+    const requests = platformStore.getPaymentRequests().map((r) => ({
+      ...r,
+      receipt_path: undefined,
+    }));
     res.json({
       success: true,
       requests,
@@ -449,40 +993,117 @@ app.get('/api/admin/requests', (req, res) => {
   }
 });
 
-// Admin: Review payment request (approve/reject)
-app.post('/api/admin/requests/:requestId/review', (req, res) => {
+// Admin: Privately serve payment receipt image (strictly authenticated admin only)
+app.get('/api/admin/requests/:requestId/receipt', requireAdmin, (req, res) => {
   try {
     const { requestId } = req.params;
-    const { status, reviewedBy = 'Admin', durationDays = 30 } = req.body;
+    const request = platformStore.getPaymentRequestById(requestId);
+    if (!request || !request.receipt_path) {
+      return res.status(404).json({ error: 'Chek rasmi topilmadi.' });
+    }
+    const resolved = platformStore.resolveReceiptFile(request.receipt_path);
+    if (!resolved) {
+      return res.status(404).json({ error: 'Chek fayli serverda topilmadi.' });
+    }
+    res.setHeader('Content-Type', request.receipt_mime || 'image/jpeg');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'private, no-store, max-age=0');
+    res.sendFile(resolved);
+  } catch (error: any) {
+    res.status(500).json({ error: error?.message || 'Server error' });
+  }
+});
+
+// Admin: Review payment request (approve/reject with reason & audit log)
+app.post('/api/admin/requests/:requestId/review', requireAdmin, async (req, res) => {
+  try {
+    const authUser = (req as any).authUser as AuthenticatedUser;
+    const { requestId } = req.params;
+    const { status, durationDays = 30, rejectionReason } = req.body || {};
 
     if (!['approved', 'rejected'].includes(status)) {
-      return res.status(400).json({ error: 'Status approved yoki rejected bo\'lishi shart.' });
+      return res.status(400).json({ error: "Status approved yoki rejected bo'lishi shart." });
     }
 
     const result = platformStore.reviewPaymentRequest(
       requestId,
       status,
-      reviewedBy,
-      Number(durationDays)
+      authUser.email,
+      {
+        customDays: Number(durationDays),
+        rejectionReason: typeof rejectionReason === 'string' ? rejectionReason : undefined,
+      }
     );
 
-    if (!result.success) {
+    if (!result.success || !result.request) {
       return res.status(404).json({ error: 'Ariza topilmadi' });
     }
 
+    if (status === 'approved' && result.user) {
+      await syncProfileToSupabase(authUser.token, result.user.user_id, {
+        plan: 'pro',
+        pro_started_at: result.user.pro_started_at,
+        pro_expires_at: result.user.pro_expires_at,
+      });
+    }
+
+    const logEntry = {
+      admin_id: authUser.id,
+      admin_email: authUser.email,
+      action: status === 'approved' ? 'Admin approved payment & activated PRO' : 'Admin rejected payment',
+      target_user_id: result.request.user_id,
+      details:
+        status === 'approved'
+          ? `Approved ${result.request.amount_som.toLocaleString()} so'm (${result.request.email}), +${durationDays} days`
+          : `Rejected payment for ${result.request.email}. Reason: ${result.request.rejection_reason || 'Invalid receipt'}`,
+    };
+    platformStore.addAuditLog(logEntry);
+    await syncAuditLogToSupabase(authUser.token, logEntry);
+
     res.json({
       success: true,
-      message: status === 'approved' ? 'To\'lov tasdiqlandi va foydalanuvchiga PRO berildi! 💎' : 'Ariza rad etildi.',
-      ...result,
+      message:
+        status === 'approved'
+          ? "To'lov tasdiqlandi va foydalanuvchiga PRO berildi! 💎"
+          : 'Ariza rad etildi.',
+      request: { ...result.request, receipt_path: undefined },
+      user: result.user,
     });
   } catch (error: any) {
     res.status(500).json({ error: error?.message || 'Server error' });
   }
 });
 
-// Admin: Update platform settings (PRO price, daily limit, payment card)
-app.post('/api/admin/settings', (req, res) => {
+// Admin: Detailed analytics (Speaking, Vocabulary, Top learners, 7-day chart)
+app.get('/api/admin/analytics', requireAdmin, (req, res) => {
   try {
+    const analytics = platformStore.getAdminAnalytics();
+    res.json({
+      success: true,
+      ...analytics,
+    });
+  } catch (error: any) {
+    res.status(500).json({ error: error?.message || 'Server error' });
+  }
+});
+
+// Admin: Audit Logs
+app.get('/api/admin/audit-logs', requireAdmin, (req, res) => {
+  try {
+    const logs = platformStore.getAuditLogs();
+    res.json({
+      success: true,
+      logs,
+    });
+  } catch (error: any) {
+    res.status(500).json({ error: error?.message || 'Server error' });
+  }
+});
+
+// Admin: Update platform settings
+app.post('/api/admin/settings', requireAdmin, async (req, res) => {
+  try {
+    const authUser = (req as any).authUser as AuthenticatedUser;
     const {
       pro_price_som,
       pro_duration_days,
@@ -490,16 +1111,46 @@ app.post('/api/admin/settings', (req, res) => {
       payment_card_number,
       payment_card_holder,
       payment_phone,
-    } = req.body;
+      payment_instructions,
+      support_telegram,
+    } = req.body || {};
 
     const updated = platformStore.updateSettings({
-      pro_price_som: pro_price_som ? Number(pro_price_som) : undefined,
-      pro_duration_days: pro_duration_days ? Number(pro_duration_days) : undefined,
-      free_daily_speaking_limit_minutes: free_daily_speaking_limit_minutes ? Number(free_daily_speaking_limit_minutes) : undefined,
+      pro_price_som: pro_price_som !== undefined ? Number(pro_price_som) : undefined,
+      pro_duration_days: pro_duration_days !== undefined ? Number(pro_duration_days) : undefined,
+      free_daily_speaking_limit_minutes:
+        free_daily_speaking_limit_minutes !== undefined
+          ? Number(free_daily_speaking_limit_minutes)
+          : undefined,
       payment_card_number,
       payment_card_holder,
       payment_phone,
+      payment_instructions,
+      support_telegram,
     });
+
+    const supa = getSupabasePrivilegedClient(authUser.token);
+    if (supa) {
+      try {
+        await supa.from('platform_settings').upsert({
+          id: 'global',
+          ...updated,
+          updated_at: new Date().toISOString(),
+        });
+      } catch {
+        // Fallback if migration not applied yet
+      }
+    }
+
+    const logEntry = {
+      admin_id: authUser.id,
+      admin_email: authUser.email,
+      action: 'Admin updated settings',
+      target_user_id: null,
+      details: `Price: ${updated.pro_price_som} so'm, Duration: ${updated.pro_duration_days}d, Free limit: ${updated.free_daily_speaking_limit_minutes}m`,
+    };
+    platformStore.addAuditLog(logEntry);
+    await syncAuditLogToSupabase(authUser.token, logEntry);
 
     res.json({
       success: true,
@@ -516,6 +1167,7 @@ app.post('/api/admin/settings', (req, res) => {
 // ========================================================
 app.post('/api/speaking-buddy/chat', async (req, res) => {
   try {
+    const authUser = await resolveAuthUser(req);
     const {
       userId,
       message,
@@ -532,16 +1184,17 @@ app.post('/api/speaking-buddy/chat', async (req, res) => {
     }
 
     // 1. Authoritative security & permission checks
-    let userProfile = userId ? platformStore.getUser(userId) : null;
-    if (userProfile?.is_blocked) {
+    const effectiveUserId = authUser?.id || (typeof userId === 'string' ? userId : '');
+    let userProfile = effectiveUserId ? platformStore.getUser(effectiveUserId) : null;
+    if (authUser?.isBlocked || userProfile?.is_blocked) {
       return res.status(403).json({
-        error: 'Profilingiz bloklangan. Iltimos, administrator bilan bog\'laning.',
+        error: 'Your account has been blocked.',
         isBlocked: true,
       });
     }
 
-    const usage = userId ? platformStore.getSpeakingUsage(userId) : null;
-    const isPro = userProfile?.plan === 'pro';
+    const usage = effectiveUserId ? platformStore.getSpeakingUsage(effectiveUserId) : null;
+    const isPro = Boolean(userProfile?.is_pro_active);
 
     // 2. Check FREE daily speaking limit
     if (!isPro && usage && !usage.canSpeak) {
@@ -828,10 +1481,18 @@ Provide a JSON object conforming strictly to:
       };
     }
 
-    // Automatically count 25 seconds of practice usage
+    // Automatically count 25 seconds of practice usage & activity
     let updatedUsage = usage;
-    if (userId) {
-      updatedUsage = platformStore.incrementSpeakingUsage(userId, 25);
+    if (effectiveUserId) {
+      updatedUsage = platformStore.incrementSpeakingUsage(effectiveUserId, 25);
+      // Record a speaking session entry on the first turn of a session
+      if (Array.isArray(history) && history.length <= 1) {
+        platformStore.recordSpeakingSession(
+          effectiveUserId,
+          topicTitle || category || 'AI Speaking',
+          25
+        );
+      }
     }
 
     res.json({
