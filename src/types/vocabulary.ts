@@ -32,6 +32,8 @@ export interface VocabularyWord {
   intervalDays?: number;
   easeFactor?: number;
   createdAt: string;
+  isArchived?: boolean;
+  archivedAt?: string;
 }
 
 export type PracticeMode =
@@ -66,4 +68,4 @@ export interface UserStats {
   weeklyActivity: { [dateKey: string]: number }; // YYYY-MM-DD -> count
 }
 
-export type WordFilter = 'all' | 'learning' | 'learned' | 'difficult' | 'favorites';
+export type WordFilter = 'all' | 'learning' | 'learned' | 'difficult' | 'favorites' | 'archived';

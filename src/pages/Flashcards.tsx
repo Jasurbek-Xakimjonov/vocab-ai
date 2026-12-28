@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import {
   Volume2,
   Shuffle,
@@ -13,6 +13,7 @@ import {
   BookOpen,
   ArrowRight,
   Flame,
+  Archive,
 } from 'lucide-react';
 import { VocabularyWord, RatingLevel } from '../types/vocabulary';
 import { speakWord } from '../utils/speech';
@@ -36,8 +37,14 @@ export const Flashcards: React.FC<FlashcardsProps> = ({
   // Active filter for deck
   const [filterMode, setFilterMode] = useState<'all' | 'learning' | 'difficult' | 'favorites'>('all');
   const [viewMode, setViewMode] = useState<'single' | 'grid'>('single');
+  const [includeArchived, setIncludeArchived] = useState(false);
   // Card orientation: default 'uz_to_en' (Front: Uzbek, Back: English)
   const [cardOrientation, setCardOrientation] = useState<'uz_to_en' | 'en_to_uz'>('uz_to_en');
+
+  const activeWords = useMemo(() => words.filter((w) => !w.isArchived), [words]);
+  const archivedCount = useMemo(() => words.filter((w) => Boolean(w.isArchived)).length, [words]);
+  const sourceWords = includeArchived ? words : activeWords;
+  const sourceIdsKey = useMemo(() => sourceWords.map((w) => w.id).sort().join('|'), [sourceWords]);
 
   // Deck state
   const [deck, setDeck] = useState<VocabularyWord[]>([]);
@@ -47,6 +54,7 @@ export const Flashcards: React.FC<FlashcardsProps> = ({
 
   // References to prevent resetting deck position during active review
   const prevFilterModeRef = useRef(filterMode);
+  const prevSourceIdsKeyRef = useRef(sourceIdsKey);
   const deckInitializedRef = useRef(false);
 
   // Helper for user-scoped flashcard progress storage key
@@ -71,26 +79,30 @@ export const Flashcards: React.FC<FlashcardsProps> = ({
     return filtered;
   }, []);
 
-  // Initialize or re-filter deck only when filter changes or initially loaded
+  // Initialize or re-filter deck only when filter or word pool membership changes
   useEffect(() => {
     const filterChanged = prevFilterModeRef.current !== filterMode;
+    const poolChanged = prevSourceIdsKeyRef.current !== sourceIdsKey;
     prevFilterModeRef.current = filterMode;
+    prevSourceIdsKeyRef.current = sourceIdsKey;
 
-    const filtered = getFilteredWords(words, filterMode);
+    const filtered = getFilteredWords(sourceWords, filterMode);
 
-    if (!deckInitializedRef.current || filterChanged) {
+    if (!deckInitializedRef.current || filterChanged || poolChanged) {
       deckInitializedRef.current = true;
       setDeck(filtered);
       let initialIdx = 0;
-      try {
-        const saved = localStorage.getItem(getIndexStorageKey(filterMode));
-        if (saved) {
-          const parsed = parseInt(saved, 10);
-          if (!isNaN(parsed) && parsed >= 0 && parsed < filtered.length) {
-            initialIdx = parsed;
+      if (!poolChanged) {
+        try {
+          const saved = localStorage.getItem(getIndexStorageKey(filterMode));
+          if (saved) {
+            const parsed = parseInt(saved, 10);
+            if (!isNaN(parsed) && parsed >= 0 && parsed < filtered.length) {
+              initialIdx = parsed;
+            }
           }
-        }
-      } catch (e) {}
+        } catch (e) {}
+      }
       setCurrentIndex(initialIdx);
       setIsFlipped(false);
       setIsDeckCompleted(false);
@@ -99,11 +111,11 @@ export const Flashcards: React.FC<FlashcardsProps> = ({
       // update word data in place without resetting currentIndex or restarting deck
       setDeck((prevDeck) => {
         if (prevDeck.length === 0) return filtered;
-        const wordMap = new Map(words.map((w) => [w.id, w]));
+        const wordMap = new Map(sourceWords.map((w) => [w.id, w]));
         return prevDeck.map((item) => wordMap.get(item.id) || item);
       });
     }
-  }, [words, filterMode, getFilteredWords, getIndexStorageKey]);
+  }, [sourceWords, sourceIdsKey, filterMode, getFilteredWords, getIndexStorageKey]);
 
   const currentCard = deck[currentIndex];
 
@@ -251,7 +263,7 @@ export const Flashcards: React.FC<FlashcardsProps> = ({
 
   // Restart deck
   const handleRestart = () => {
-    const filtered = getFilteredWords(words, filterMode);
+    const filtered = getFilteredWords(sourceWords, filterMode);
     setDeck(filtered);
     setCurrentIndex(0);
     setIsFlipped(false);
@@ -260,6 +272,44 @@ export const Flashcards: React.FC<FlashcardsProps> = ({
       localStorage.setItem(getIndexStorageKey(filterMode), '0');
     } catch (e) {}
   };
+
+  if (sourceWords.length === 0 && archivedCount > 0) {
+    return (
+      <div className="max-w-2xl mx-auto text-center py-16 space-y-6">
+        <div className="w-20 h-20 rounded-3xl bg-amber-400/10 border border-amber-400/20 text-amber-300 flex items-center justify-center mx-auto shadow-2xl">
+          <Archive className="w-10 h-10" />
+        </div>
+        <div className="space-y-2">
+          <h2 className="text-2xl font-bold text-white">Faol kartochkalar yo'q</h2>
+          <p className="text-slate-400 text-sm">
+            Sizdagi <strong className="text-amber-300">{archivedCount} ta</strong> eski so'z arxivda
+            xavfsiz saqlanmoqda. Bugungi yangi lug'atlarni yuklang yoki arxivni oching.
+          </p>
+        </div>
+        <div className="flex flex-wrap justify-center gap-3">
+          <button
+            onClick={() => onNavigate('import')}
+            className="px-6 py-3 rounded-2xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-sm shadow-xl shadow-amber-400/20 flex items-center gap-2 transition-all"
+          >
+            <Sparkles className="w-4 h-4" />
+            <span>Yangi lug'at yuklash</span>
+          </button>
+          <button
+            onClick={() => setIncludeArchived(true)}
+            className="px-5 py-3 rounded-2xl bg-slate-800 hover:bg-slate-700 text-white font-medium text-sm border border-white/10 transition-all"
+          >
+            Arxivdagilarni ham o'rganish ({archivedCount})
+          </button>
+          <button
+            onClick={() => onNavigate('my-words')}
+            className="px-5 py-3 rounded-2xl bg-slate-900 hover:bg-slate-800 text-slate-300 font-medium text-sm border border-white/10 transition-all"
+          >
+            My Words → Arxiv
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   if (words.length === 0) {
     return (
@@ -321,8 +371,24 @@ export const Flashcards: React.FC<FlashcardsProps> = ({
           ))}
         </div>
 
-        {/* Action Buttons: Shuffle, Orientation Switch, View Mode */}
-        <div className="flex items-center gap-2">
+        {/* Action Buttons: Archive Toggle, Shuffle, Orientation Switch, View Mode */}
+        <div className="flex flex-wrap items-center gap-2">
+          {archivedCount > 0 && (
+            <button
+              onClick={() => setIncludeArchived((prev) => !prev)}
+              className={`flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-semibold transition-colors ${
+                includeArchived
+                  ? 'bg-amber-400/15 border-amber-400/40 text-amber-300'
+                  : 'bg-slate-900 hover:bg-slate-800 border-white/10 text-slate-400 hover:text-white'
+              }`}
+              title="Arxivlangan eski so'zlarni kartochkalarga qo'shish"
+            >
+              <Archive className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">
+                {includeArchived ? `Arxiv bilan (${archivedCount})` : `Arxiv yashirilgan (${archivedCount})`}
+              </span>
+            </button>
+          )}
           {/* Orientation switch button */}
           <button
             onClick={() => {

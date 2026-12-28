@@ -432,6 +432,16 @@ function getTodayKey(): string {
   return `${year}-${month}-${day}`;
 }
 
+function getLocalDateKey(isoString?: string): string {
+  if (!isoString) return getTodayKey();
+  const d = new Date(isoString);
+  if (Number.isNaN(d.getTime())) return getTodayKey();
+  const year = d.getFullYear();
+  const month = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
 export const Storage = {
   setCurrentUserId(userId: string | null): void {
     currentUserId = userId;
@@ -478,12 +488,49 @@ export const Storage = {
     return currentUserId ? `vocabai_${currentUserId}_speaking_buddy_v1` : SPEAKING_BUDDY_KEY;
   },
 
+  getArchivePromptDateKey(): string {
+    return currentUserId
+      ? `vocabai_${currentUserId}_archive_prompt_date_v1`
+      : 'vocabai_archive_prompt_date_v1';
+  },
+
   async syncUserVocabulary(userId: string): Promise<void> {
     try {
       const remoteWords = await DatabaseService.fetchUserVocabulary(userId);
       const key = this.getWordsKey();
       if (remoteWords && remoteWords.length > 0) {
-        localStorage.setItem(key, JSON.stringify(remoteWords));
+        // Preserve local archive state because remote vocabulary rows may not have archive columns
+        const archiveMap = new Map<string, { isArchived?: boolean; archivedAt?: string }>();
+        try {
+          const existingRaw = localStorage.getItem(key);
+          if (existingRaw) {
+            const existingParsed = JSON.parse(existingRaw);
+            if (Array.isArray(existingParsed)) {
+              for (const item of existingParsed) {
+                if (item && item.id && item.isArchived) {
+                  archiveMap.set(item.id, {
+                    isArchived: true,
+                    archivedAt: item.archivedAt,
+                  });
+                }
+              }
+            }
+          }
+        } catch (e) {}
+
+        const merged = remoteWords.map((w) => {
+          const localArch = archiveMap.get(w.id);
+          if (localArch) {
+            return {
+              ...w,
+              isArchived: true,
+              archivedAt: localArch.archivedAt,
+            };
+          }
+          return w;
+        });
+
+        localStorage.setItem(key, JSON.stringify(merged));
         window.dispatchEvent(new Event('vocabai_words_updated'));
       } else if (remoteWords && remoteWords.length === 0) {
         // First-time registered user: seed isolated initial vocabulary for this user
@@ -536,7 +583,9 @@ export const Storage = {
 
   addWords(newWords: Omit<VocabularyWord, 'id' | 'createdAt' | 'status' | 'isFavorite' | 'reviewCount' | 'correctCount' | 'incorrectCount'>[]): VocabularyWord[] {
     const existing = this.getWords();
-    const existingSet = new Set(existing.map((w) => w.word.toLowerCase().trim()));
+    const existingMap = new Map<string, VocabularyWord>(
+      existing.map((w) => [w.word.toLowerCase().trim(), w])
+    );
 
     const created: VocabularyWord[] = [];
     const now = new Date().toISOString();
@@ -544,9 +593,20 @@ export const Storage = {
     for (const item of newWords) {
       const cleanWord = item.word.trim();
       if (!cleanWord) continue;
+      const lower = cleanWord.toLowerCase();
 
-      // Avoid direct duplicates
-      if (existingSet.has(cleanWord.toLowerCase())) {
+      // Avoid active duplicates; if previously archived, restore it for the new lesson
+      const existingMatch = existingMap.get(lower);
+      if (existingMatch) {
+        if (existingMatch.isArchived) {
+          existingMatch.isArchived = false;
+          existingMatch.archivedAt = undefined;
+          existingMatch.createdAt = now;
+          created.push(existingMatch);
+          if (currentUserId) {
+            DatabaseService.saveWord(currentUserId, existingMatch);
+          }
+        }
         continue;
       }
 
@@ -568,7 +628,7 @@ export const Storage = {
       };
 
       existing.unshift(newWordObj);
-      existingSet.add(cleanWord.toLowerCase());
+      existingMap.set(lower, newWordObj);
       created.push(newWordObj);
 
       if (currentUserId) {
@@ -649,6 +709,102 @@ export const Storage = {
       return item.isFavorite;
     }
     return false;
+  },
+
+  // ================= Vocabulary Archiving (Never Deletes Words) =================
+  getActiveWords(): VocabularyWord[] {
+    return this.getWords().filter((w) => !w.isArchived);
+  },
+
+  getArchivedWords(): VocabularyWord[] {
+    return this.getWords().filter((w) => Boolean(w.isArchived));
+  },
+
+  getOldActiveWords(beforeDateKey?: string): VocabularyWord[] {
+    const cutoff = beforeDateKey || getTodayKey();
+    return this.getWords().filter(
+      (w) => !w.isArchived && getLocalDateKey(w.createdAt) < cutoff
+    );
+  },
+
+  archiveWord(id: string): void {
+    const words = this.getWords();
+    const idx = words.findIndex((w) => w.id === id);
+    if (idx !== -1 && !words[idx].isArchived) {
+      words[idx] = {
+        ...words[idx],
+        isArchived: true,
+        archivedAt: new Date().toISOString(),
+      };
+      this.saveWords(words);
+    }
+  },
+
+  restoreWord(id: string): void {
+    const words = this.getWords();
+    const idx = words.findIndex((w) => w.id === id);
+    if (idx !== -1 && words[idx].isArchived) {
+      words[idx] = {
+        ...words[idx],
+        isArchived: false,
+        archivedAt: undefined,
+      };
+      this.saveWords(words);
+    }
+  },
+
+  archiveWords(ids: string[]): number {
+    if (ids.length === 0) return 0;
+    const idSet = new Set(ids);
+    const nowIso = new Date().toISOString();
+    let count = 0;
+    const updated = this.getWords().map((w) => {
+      if (idSet.has(w.id) && !w.isArchived) {
+        count += 1;
+        return { ...w, isArchived: true, archivedAt: nowIso };
+      }
+      return w;
+    });
+    if (count > 0) {
+      this.saveWords(updated);
+    }
+    return count;
+  },
+
+  archiveAllOldWords(beforeDateKey?: string): number {
+    const oldWords = this.getOldActiveWords(beforeDateKey);
+    const count = this.archiveWords(oldWords.map((w) => w.id));
+    this.dismissArchivePromptToday();
+    return count;
+  },
+
+  restoreAllArchivedWords(): number {
+    let count = 0;
+    const updated = this.getWords().map((w) => {
+      if (w.isArchived) {
+        count += 1;
+        return { ...w, isArchived: false, archivedAt: undefined };
+      }
+      return w;
+    });
+    if (count > 0) {
+      this.saveWords(updated);
+    }
+    return count;
+  },
+
+  hasDismissedArchivePromptToday(): boolean {
+    try {
+      return localStorage.getItem(this.getArchivePromptDateKey()) === getTodayKey();
+    } catch (e) {
+      return false;
+    }
+  },
+
+  dismissArchivePromptToday(): void {
+    try {
+      localStorage.setItem(this.getArchivePromptDateKey(), getTodayKey());
+    } catch (e) {}
   },
 
   /**

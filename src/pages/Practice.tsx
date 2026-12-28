@@ -16,6 +16,7 @@ import {
   VolumeX,
   SlidersHorizontal,
   Flame,
+  Archive,
 } from 'lucide-react';
 import { VocabularyWord, PracticeMode } from '../types/vocabulary';
 import { IrregularVerb } from '../types/irregularVerbs';
@@ -67,6 +68,11 @@ export const Practice: React.FC<PracticeProps> = ({
   const [isPlaying, setIsPlaying] = useState(false);
   const [activeCategory, setActiveCategory] = useState<'all' | 'past_simple' | 'vocab'>('past_simple');
   const [questionCountChoice, setQuestionCountChoice] = useState<number>(10);
+  const [includeArchived, setIncludeArchived] = useState(false);
+
+  const activeWords = useMemo(() => words.filter((w) => !w.isArchived), [words]);
+  const archivedCount = useMemo(() => words.filter((w) => Boolean(w.isArchived)).length, [words]);
+  const practiceWordPool = includeArchived ? words : activeWords;
 
   // Session state
   const [questions, setQuestions] = useState<Question[]>([]);
@@ -307,18 +313,22 @@ export const Practice: React.FC<PracticeProps> = ({
       const shuffledMix = mixDeck.sort(() => 0.5 - Math.random()).slice(0, countLimit);
       generated = shuffledMix;
     } else {
-      // Standard vocabulary modes
-      if (words.length < 4) {
-        toast.error("Lug'at rejimlari uchun kamida 4 ta so'z kerak. Quyidagi Past Simple rejimlaridan foydalanishingiz mumkin!");
+      // Standard vocabulary modes (active words only by default so archived old words stay out of the way)
+      if (practiceWordPool.length < 4) {
+        if (!includeArchived && archivedCount > 0) {
+          toast.error("Faol so'zlar 4 tadan kam. Yangi so'z qo'shing yoki arxivdagi so'zlarni yoqing.");
+        } else {
+          toast.error("Lug'at rejimlari uchun kamida 4 ta so'z kerak. Quyidagi Past Simple rejimlaridan foydalanishingiz mumkin!");
+        }
         return;
       }
 
-      const shuffledWords = [...words].sort(() => 0.5 - Math.random());
-      const count = Math.min(countLimit, words.length);
+      const shuffledWords = [...practiceWordPool].sort(() => 0.5 - Math.random());
+      const count = Math.min(countLimit, practiceWordPool.length);
       const sessionItems = shuffledWords.slice(0, count);
 
       generated = sessionItems.map((target) => {
-        const otherWords = words.filter((w) => w.id !== target.id);
+        const otherWords = practiceWordPool.filter((w) => w.id !== target.id);
         const distractors = otherWords.sort(() => 0.5 - Math.random()).slice(0, 3);
 
         if (mode === 'multiple_choice') {
@@ -866,6 +876,40 @@ export const Practice: React.FC<PracticeProps> = ({
               {cat.label}
             </button>
           ))}
+        </div>
+      )}
+
+      {/* Active/Archived info strip for Vocabulary modes */}
+      {!isPlaying && (activeCategory === 'vocab' || activeCategory === 'all') && (
+        <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 rounded-2xl bg-[#0d1322] border border-white/5 text-xs">
+          <div className="flex items-center gap-2 text-slate-300">
+            <BookOpen className="w-4 h-4 text-amber-400 shrink-0" />
+            <span>
+              Lug‘at mashqlarida:{' '}
+              <strong className="text-white">{practiceWordPool.length} ta</strong>{' '}
+              {includeArchived ? 'so‘z (arxiv bilan)' : 'faol so‘z'}
+              {archivedCount > 0 && !includeArchived && (
+                <span className="text-slate-500"> · {archivedCount} ta arxivda</span>
+              )}
+            </span>
+          </div>
+
+          {archivedCount > 0 && (
+            <button
+              type="button"
+              onClick={() => setIncludeArchived((prev) => !prev)}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl font-semibold border transition-colors ${
+                includeArchived
+                  ? 'bg-amber-400/15 border-amber-400/40 text-amber-300'
+                  : 'bg-slate-900 hover:bg-slate-800 border-white/10 text-slate-300'
+              }`}
+            >
+              <Archive className="w-3.5 h-3.5" />
+              <span>
+                {includeArchived ? 'Faqat faol so‘zlar' : `Arxivni ham qo‘shish (${archivedCount})`}
+              </span>
+            </button>
+          )}
         </div>
       )}
 

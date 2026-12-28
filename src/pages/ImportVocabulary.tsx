@@ -26,6 +26,8 @@ import { Storage } from '../utils/storage';
 import { speakWord } from '../utils/speech';
 import { useToast } from '../components/Toast';
 import { NavTab } from '../components/Sidebar';
+import { OldWordsArchiveModal } from '../components/OldWordsArchiveModal';
+import { VocabularyWord } from '../types/vocabulary';
 
 interface ImportVocabularyProps {
   onNavigate: (tab: NavTab) => void;
@@ -66,6 +68,10 @@ export const ImportVocabulary: React.FC<ImportVocabularyProps> = ({
   const [showAddRow, setShowAddRow] = useState(false);
   const [newRowWord, setNewRowWord] = useState('');
   const [newRowTranslation, setNewRowTranslation] = useState('');
+
+  // Archive old words prompt when importing new vocabulary
+  const [pendingPayload, setPendingPayload] = useState<ExtractedWordItem[] | null>(null);
+  const [oldWordsBeforeImport, setOldWordsBeforeImport] = useState<VocabularyWord[]>([]);
 
   const loadingSteps = [
     { title: 'Rasmni skanerlash', desc: 'Scanning image and identifying text layout' },
@@ -292,11 +298,32 @@ export const ImportVocabulary: React.FC<ImportVocabularyProps> = ({
     toast.success('Yangi so\'z ro\'yxatga qo\'shildi.');
   };
 
+  const finalizeImport = (payload: ExtractedWordItem[], archiveOldFirst: boolean) => {
+    let archivedCount = 0;
+    if (archiveOldFirst) {
+      archivedCount = Storage.archiveAllOldWords();
+    }
+
+    const created = Storage.addWords(payload);
+    onRefreshWords();
+    setPendingPayload(null);
+    setOldWordsBeforeImport([]);
+
+    if (archivedCount > 0) {
+      toast.success(
+        `${archivedCount} ta eski so'z arxivga olindi, ${created.length} ta yangi so'z flashcardga qo'shildi!`
+      );
+    } else {
+      toast.success(`${created.length} ta yangi so'z flashcardga aylantirildi!`);
+    }
+    onNavigate('flashcards');
+  };
+
   // Create flashcards from selected words
   const handleCreateFlashcards = () => {
     const selected = extractedWords.filter((w) => w.selected);
     if (selected.length === 0) {
-      toast.error('Kamida bitta so\'zni tanlang.');
+      toast.error("Kamida bitta so'zni tanlang.");
       return;
     }
 
@@ -309,11 +336,14 @@ export const ImportVocabulary: React.FC<ImportVocabularyProps> = ({
       partOfSpeech: item.partOfSpeech,
     }));
 
-    const created = Storage.addWords(payload);
-    onRefreshWords();
+    const oldActive = Storage.getOldActiveWords();
+    if (oldActive.length > 0) {
+      setOldWordsBeforeImport(oldActive);
+      setPendingPayload(payload);
+      return;
+    }
 
-    toast.success(`${created.length} ta yangi so'z flashcardga aylantirildi!`);
-    onNavigate('flashcards');
+    finalizeImport(payload, false);
   };
 
   const allSelected =
@@ -870,6 +900,22 @@ tushuntirmoq-explain`)
           </div>
         </div>
       )}
+
+      {/* Ask whether to archive previous days' words before starting the new flashcards */}
+      <OldWordsArchiveModal
+        isOpen={Boolean(pendingPayload) && oldWordsBeforeImport.length > 0}
+        oldWords={oldWordsBeforeImport}
+        title="Yangi lug'at bilan eskilari arxivga olinsinmi?"
+        description={`Sizda oldingi kunlardan qolgan ${oldWordsBeforeImport.length} ta faol so'z bor. Ularni arxivga olib, kartochka va mashqlarda faqat bugungi yangi so'zlarni yodlashni xohlaysizmi?`}
+        confirmLabel="Ha, arxivlab yangisini boshlash"
+        cancelLabel="Yo'q, barchasi qolsin"
+        onConfirmArchive={() => {
+          if (pendingPayload) finalizeImport(pendingPayload, true);
+        }}
+        onKeepActive={() => {
+          if (pendingPayload) finalizeImport(pendingPayload, false);
+        }}
+      />
     </div>
   );
 };

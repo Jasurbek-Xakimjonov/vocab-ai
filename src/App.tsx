@@ -4,7 +4,7 @@
  */
 
 import React, { useState, useEffect, useCallback } from 'react';
-import { ToastProvider } from './components/Toast';
+import { ToastProvider, useToast } from './components/Toast';
 import { Sidebar, NavTab } from './components/Sidebar';
 import { Navbar } from './components/Navbar';
 import { MobileNav } from './components/MobileNav';
@@ -28,10 +28,12 @@ import { Storage } from './utils/storage';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { AuthModal } from './components/AuthModal';
 import { UpgradeProModal } from './components/UpgradeProModal';
+import { OldWordsArchiveModal } from './components/OldWordsArchiveModal';
 import { AdminPanel } from './pages/AdminPanel';
 import { ShieldAlert, ArrowLeft, Ban, LogOut } from 'lucide-react';
 
 export function AppContent() {
+  const toast = useToast();
   const { user, loading, isAdmin, isBlocked, logout } = useAuth();
   const [pathname, setPathname] = useState<string>(() =>
     typeof window !== 'undefined' ? window.location.pathname : '/'
@@ -42,6 +44,8 @@ export function AppContent() {
 
   // Modals
   const [isUpgradeModalOpen, setIsUpgradeModalOpen] = useState(false);
+  const [oldWordsToPrompt, setOldWordsToPrompt] = useState<VocabularyWord[]>([]);
+  const [isArchivePromptOpen, setIsArchivePromptOpen] = useState(false);
 
   const navigatePath = useCallback((nextPath: string) => {
     if (typeof window !== 'undefined' && window.location.pathname !== nextPath) {
@@ -89,6 +93,43 @@ export function AppContent() {
       window.removeEventListener('vocabai_stats_updated', handleStatsUpdate);
     };
   }, [user, refreshWords, refreshStats]);
+
+  // Day 2+ reminder: ask if older active vocabulary should be moved to archive (never deleted)
+  useEffect(() => {
+    if (!user || isBlocked || isAdminRoute || words.length === 0) {
+      setIsArchivePromptOpen(false);
+      return;
+    }
+
+    if (Storage.hasDismissedArchivePromptToday()) {
+      setIsArchivePromptOpen(false);
+      return;
+    }
+
+    const oldActive = Storage.getOldActiveWords();
+    if (oldActive.length > 0) {
+      setOldWordsToPrompt(oldActive);
+      setIsArchivePromptOpen(true);
+    } else {
+      setOldWordsToPrompt([]);
+      setIsArchivePromptOpen(false);
+    }
+  }, [user, isBlocked, isAdminRoute, words]);
+
+  const handleConfirmArchiveOldWords = () => {
+    const count = Storage.archiveAllOldWords();
+    setIsArchivePromptOpen(false);
+    setOldWordsToPrompt([]);
+    refreshWords();
+    if (count > 0) {
+      toast.success(`${count} ta eski so'z arxivga olindi. Ular o'chirilmadi — "My Words → Arxivda" bo'limida saqlanadi.`);
+    }
+  };
+
+  const handleDismissArchivePrompt = () => {
+    Storage.dismissArchivePromptToday();
+    setIsArchivePromptOpen(false);
+  };
 
   // Global shortcut (Ctrl/Cmd + K) for search
   useEffect(() => {
@@ -310,6 +351,14 @@ export function AppContent() {
       <UpgradeProModal
         isOpen={isUpgradeModalOpen}
         onClose={() => setIsUpgradeModalOpen(false)}
+      />
+
+      {/* Second-Day Old Vocabulary Archive Prompt (Never Deletes) */}
+      <OldWordsArchiveModal
+        isOpen={isArchivePromptOpen}
+        oldWords={oldWordsToPrompt}
+        onConfirmArchive={handleConfirmArchiveOldWords}
+        onKeepActive={handleDismissArchivePrompt}
       />
     </div>
   );

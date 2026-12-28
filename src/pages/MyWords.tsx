@@ -14,11 +14,14 @@ import {
   Layers,
   ArrowUpDown,
   RotateCcw,
+  Archive,
+  ArchiveRestore,
 } from 'lucide-react';
 import { VocabularyWord, WordFilter } from '../types/vocabulary';
 import { speakWord } from '../utils/speech';
 import { Storage } from '../utils/storage';
 import { WordModal } from '../components/WordModal';
+import { OldWordsArchiveModal } from '../components/OldWordsArchiveModal';
 import { useToast } from '../components/Toast';
 import { NavTab } from '../components/Sidebar';
 
@@ -42,20 +45,29 @@ export const MyWords: React.FC<MyWordsProps> = ({
   // Modal state
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingWord, setEditingWord] = useState<VocabularyWord | null>(null);
+  const [isArchiveModalOpen, setIsArchiveModalOpen] = useState(false);
+
+  const activeWords = useMemo(() => words.filter((w) => !w.isArchived), [words]);
+  const archivedWords = useMemo(() => words.filter((w) => Boolean(w.isArchived)), [words]);
+  const oldActiveWords = useMemo(() => Storage.getOldActiveWords(), [words]);
 
   // Filter & Search
   const filteredWords = useMemo(() => {
-    let result = [...words];
+    let result: VocabularyWord[] = [];
 
-    // Filter by tab
-    if (activeFilter === 'learning') {
-      result = result.filter((w) => w.status === 'learning');
+    // Filter by tab: 'archived' shows archived words; other tabs show active words
+    if (activeFilter === 'archived') {
+      result = [...archivedWords];
+    } else if (activeFilter === 'learning') {
+      result = activeWords.filter((w) => w.status === 'learning');
     } else if (activeFilter === 'learned') {
-      result = result.filter((w) => w.status === 'learned');
+      result = activeWords.filter((w) => w.status === 'learned');
     } else if (activeFilter === 'difficult') {
-      result = result.filter((w) => w.status === 'difficult');
+      result = activeWords.filter((w) => w.status === 'difficult');
     } else if (activeFilter === 'favorites') {
-      result = result.filter((w) => w.isFavorite);
+      result = activeWords.filter((w) => w.isFavorite);
+    } else {
+      result = [...activeWords];
     }
 
     // Filter by search query
@@ -80,7 +92,7 @@ export const MyWords: React.FC<MyWordsProps> = ({
     }
 
     return result;
-  }, [words, activeFilter, searchQuery, sortBy]);
+  }, [activeWords, archivedWords, activeFilter, searchQuery, sortBy]);
 
   const handleToggleFavorite = (id: string) => {
     const isFav = Storage.toggleFavorite(id);
@@ -92,6 +104,36 @@ export const MyWords: React.FC<MyWordsProps> = ({
     Storage.deleteWord(id);
     onRefreshWords();
     toast.info(`"${word}" o'chirildi.`);
+  };
+
+  const handleArchiveWord = (id: string, word: string) => {
+    Storage.archiveWord(id);
+    onRefreshWords();
+    toast.success(`"${word}" arxivga olindi (o'chirilmadi).`);
+  };
+
+  const handleRestoreWord = (id: string, word: string) => {
+    Storage.restoreWord(id);
+    onRefreshWords();
+    toast.success(`"${word}" faol ro'yxatga qaytarildi.`);
+  };
+
+  const handleArchiveOldConfirmed = () => {
+    const count = Storage.archiveAllOldWords();
+    setIsArchiveModalOpen(false);
+    onRefreshWords();
+    if (count > 0) {
+      toast.success(`${count} ta eski so'z arxivga olindi.`);
+    }
+  };
+
+  const handleRestoreAllArchived = () => {
+    const count = Storage.restoreAllArchivedWords();
+    onRefreshWords();
+    if (count > 0) {
+      toast.success(`${count} ta so'z faol ro'yxatga qaytarildi.`);
+      setActiveFilter('all');
+    }
   };
 
   const handleSaveModal = (data: Partial<VocabularyWord>) => {
@@ -131,11 +173,39 @@ export const MyWords: React.FC<MyWordsProps> = ({
             <span>My Words Library</span>
           </h1>
           <p className="text-xs sm:text-sm text-slate-400 mt-1">
-            Kutubxonangizda <strong>{words.length} ta</strong> so'z mavjud.
+            Faol: <strong className="text-white">{activeWords.length} ta</strong>
+            {archivedWords.length > 0 && (
+              <>
+                {' · '}
+                Arxivda: <strong className="text-amber-300">{archivedWords.length} ta</strong>
+              </>
+            )}{' '}
+            so'z
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
+          {activeFilter !== 'archived' && oldActiveWords.length > 0 && (
+            <button
+              onClick={() => setIsArchiveModalOpen(true)}
+              className="p-2.5 rounded-xl bg-amber-400/10 hover:bg-amber-400/20 border border-amber-400/30 text-amber-300 transition-colors text-xs font-semibold flex items-center gap-1.5"
+              title="Oldingi kunlar so'zlarini arxivga olish"
+            >
+              <Archive className="w-4 h-4" />
+              <span className="hidden sm:inline">Eskilarini arxivlash ({oldActiveWords.length})</span>
+            </button>
+          )}
+
+          {activeFilter === 'archived' && archivedWords.length > 0 && (
+            <button
+              onClick={handleRestoreAllArchived}
+              className="p-2.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 transition-colors text-xs font-semibold flex items-center gap-1.5"
+              title="Barcha arxivlangan so'zlarni faol ro'yxatga qaytarish"
+            >
+              <ArchiveRestore className="w-4 h-4" />
+              <span>Barchasini qaytarish ({archivedWords.length})</span>
+            </button>
+          )}
           <button
             onClick={handleExportJSON}
             className="p-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-white/10 text-slate-300 hover:text-white transition-colors text-xs font-semibold flex items-center gap-1.5"
@@ -172,26 +242,31 @@ export const MyWords: React.FC<MyWordsProps> = ({
         {/* Category Tabs */}
         <div className="flex items-center gap-1.5 overflow-x-auto pb-2 md:pb-0">
           {[
-            { id: 'all' as WordFilter, label: 'Barchasi', count: words.length },
+            { id: 'all' as WordFilter, label: 'Faol', count: activeWords.length },
             {
               id: 'learning' as WordFilter,
               label: "O'rganilmoqda",
-              count: words.filter((w) => w.status === 'learning').length,
+              count: activeWords.filter((w) => w.status === 'learning').length,
             },
             {
               id: 'learned' as WordFilter,
               label: "O'rganilgan",
-              count: words.filter((w) => w.status === 'learned').length,
+              count: activeWords.filter((w) => w.status === 'learned').length,
             },
             {
               id: 'difficult' as WordFilter,
-              label: 'Qiyin so\'zlar',
-              count: words.filter((w) => w.status === 'difficult').length,
+              label: "Qiyin so'zlar",
+              count: activeWords.filter((w) => w.status === 'difficult').length,
             },
             {
               id: 'favorites' as WordFilter,
               label: '⭐ Sevimlilar',
-              count: words.filter((w) => w.isFavorite).length,
+              count: activeWords.filter((w) => w.isFavorite).length,
+            },
+            {
+              id: 'archived' as WordFilter,
+              label: 'Arxivda',
+              count: archivedWords.length,
             },
           ].map((tab) => (
             <button
@@ -281,6 +356,13 @@ export const MyWords: React.FC<MyWordsProps> = ({
                       {item.status}
                     </span>
 
+                    {item.isArchived && (
+                      <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-slate-800 text-amber-300 border border-amber-400/20 flex items-center gap-1">
+                        <Archive className="w-2.5 h-2.5" />
+                        <span>Arxivda</span>
+                      </span>
+                    )}
+
                     <span className="text-[10px] text-slate-500 font-medium">
                       {item.partOfSpeech || 'word'}
                     </span>
@@ -339,11 +421,33 @@ export const MyWords: React.FC<MyWordsProps> = ({
                 )}
               </div>
 
-              {/* Bottom Actions: Reviews Count, Edit, Delete */}
+              {/* Bottom Actions: Reviews Count, Archive/Restore, Edit, Delete */}
               <div className="mt-4 pt-3 border-t border-white/5 flex items-center justify-between text-xs text-slate-500">
-                <span>{item.reviewCount || 0} marta takrorlangan</span>
+                <span>
+                  {item.isArchived && item.archivedAt
+                    ? `Arxivlangan: ${new Date(item.archivedAt).toLocaleDateString('uz-UZ')}`
+                    : `${item.reviewCount || 0} marta takrorlangan`}
+                </span>
 
                 <div className="flex items-center gap-1">
+                  {item.isArchived ? (
+                    <button
+                      onClick={() => handleRestoreWord(item.id, item.word)}
+                      className="p-1.5 rounded-lg hover:bg-emerald-500/15 text-emerald-400 hover:text-emerald-300 transition-colors"
+                      title="Faol ro'yxatga qaytarish"
+                    >
+                      <ArchiveRestore className="w-3.5 h-3.5" />
+                    </button>
+                  ) : (
+                    <button
+                      onClick={() => handleArchiveWord(item.id, item.word)}
+                      className="p-1.5 rounded-lg hover:bg-amber-400/10 text-slate-400 hover:text-amber-300 transition-colors"
+                      title="Arxivga olish (o'chirilmaydi)"
+                    >
+                      <Archive className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+
                   <button
                     onClick={() => {
                       setEditingWord(item);
@@ -378,6 +482,14 @@ export const MyWords: React.FC<MyWordsProps> = ({
           setEditingWord(null);
         }}
         onSave={handleSaveModal}
+      />
+
+      {/* Bulk Archive Old Words Confirmation Modal */}
+      <OldWordsArchiveModal
+        isOpen={isArchiveModalOpen}
+        oldWords={oldActiveWords}
+        onConfirmArchive={handleArchiveOldConfirmed}
+        onKeepActive={() => setIsArchiveModalOpen(false)}
       />
     </div>
   );
