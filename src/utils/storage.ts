@@ -1,7 +1,7 @@
 import { VocabularyWord, UserStats, PracticeSessionRecord, RatingLevel } from '../types/vocabulary';
 import { IrregularVerb } from '../types/irregularVerbs';
 import { INITIAL_IRREGULAR_VERBS } from '../data/irregularVerbsData';
-import { USER_VERB_LIST_22 } from '../data/userVerbList22';
+import { USER_VERB_LIST_63 } from '../data/userVerbList22';
 import { GrammarProgressRecord } from '../types/grammar';
 import { SpeakingResult } from '../types/speaking';
 import { VideoProgressState } from '../types/speakingVideos';
@@ -497,8 +497,8 @@ export const Storage = {
 
   getVerbPack22FlagKey(): string {
     return currentUserId
-      ? `vocabai_${currentUserId}_verb_pack_22_v2_split66`
-      : 'vocabai_verb_pack_22_v2_split66';
+      ? `vocabai_${currentUserId}_verb_pack_63_v3_split189`
+      : 'vocabai_verb_pack_63_v3_split189';
   },
 
   async syncUserVocabulary(userId: string): Promise<void> {
@@ -537,8 +537,8 @@ export const Storage = {
           return w;
         });
 
-        // Keep the user's 66 separate V1/V2/V3 verb cards intact (removing legacy combined 3-in-1 rows)
-        const legacyVerb22Ids = new Set(USER_VERB_LIST_22.map((item) => `verb22_${item.num}_${item.v1}`));
+        // Keep all 63 verbs as 189 separate V1/V2/V3 cards intact (removing legacy combined 3-in-1 rows)
+        const legacyVerb22Ids = new Set(USER_VERB_LIST_63.map((item) => `verb22_${item.num}_${item.v1}`));
         const cleanedMerged = merged.filter((w) => !legacyVerb22Ids.has(w.id));
         const byId = new Map<string, VocabularyWord>(cleanedMerged.map((w) => [w.id, w]));
         const nowIso = new Date().toISOString();
@@ -549,7 +549,7 @@ export const Storage = {
         ];
         const separateToPrepend: VocabularyWord[] = [];
 
-        for (const item of USER_VERB_LIST_22) {
+        for (const item of USER_VERB_LIST_63) {
           const pronParts = item.pronunciation.split('—').map((p) => p.trim());
           for (let fIdx = 0; fIdx < formDefs.length; fIdx++) {
             const { form, pos } = formDefs[fIdx];
@@ -620,11 +620,11 @@ export const Storage = {
         }
       }
 
-      // One-time upgrade: split the 22 irregular verbs into 66 strictly separate V1, V2, V3 records
+      // One-time upgrade: store all 63 irregular verbs as 189 strictly separate V1, V2, V3 records
       const flagKey = this.getVerbPack22FlagKey();
       if (localStorage.getItem(flagKey) !== 'done') {
         const now = new Date().toISOString();
-        const legacyVerb22Ids = new Set(USER_VERB_LIST_22.map((item) => `verb22_${item.num}_${item.v1}`));
+        const legacyVerb22Ids = new Set(USER_VERB_LIST_63.map((item) => `verb22_${item.num}_${item.v1}`));
         const beforeLen = list.length;
         list = list.filter((w) => !legacyVerb22Ids.has(w.id));
         let changed = list.length !== beforeLen;
@@ -637,7 +637,7 @@ export const Storage = {
         ];
         const toPrepend: VocabularyWord[] = [];
 
-        for (const item of USER_VERB_LIST_22) {
+        for (const item of USER_VERB_LIST_63) {
           const pronParts = item.pronunciation.split('—').map((p) => p.trim());
           for (let fIdx = 0; fIdx < formDefs.length; fIdx++) {
             const { form, pos } = formDefs[fIdx];

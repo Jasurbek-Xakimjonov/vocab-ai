@@ -25,7 +25,7 @@ import {
   PAST_SIMPLE_SENTENCE_TEMPLATES,
   PAST_SIMPLE_NEGATIVE_QUESTIONS,
 } from '../utils/pastSimpleExercises';
-import { USER_VERB_LIST_22, USER_VERB_LIST_22_V1_SET } from '../data/userVerbList22';
+import { USER_VERB_LIST_63, USER_VERB_LIST_63_V1_SET } from '../data/userVerbList22';
 
 interface IrregularVerbsProps {
   onNavigate: (tab: NavTab) => void;
@@ -66,7 +66,7 @@ export const IrregularVerbs: React.FC<IrregularVerbsProps> = ({
   const [selectedVerb, setSelectedVerb] = useState<IrregularVerb | null>(null);
 
   const verb22UzMap = useMemo(
-    () => new Map(USER_VERB_LIST_22.map((item) => [item.v1.toLowerCase(), item])),
+    () => new Map(USER_VERB_LIST_63.map((item) => [item.v1.toLowerCase(), item])),
     []
   );
 
@@ -127,7 +127,7 @@ export const IrregularVerbs: React.FC<IrregularVerbsProps> = ({
     }
 
     if (statusFilter === 'pack22') {
-      result = result.filter((v) => USER_VERB_LIST_22_V1_SET.has(v.v1.toLowerCase()));
+      result = result.filter((v) => USER_VERB_LIST_63_V1_SET.has(v.v1.toLowerCase()));
     } else if (statusFilter === 'learning') {
       result = result.filter((v) => v.status === 'learning');
     } else if (statusFilter === 'learned') {
@@ -176,7 +176,7 @@ export const IrregularVerbs: React.FC<IrregularVerbsProps> = ({
   ) => {
     const activeSource =
       statusFilter === 'pack22'
-        ? verbs.filter((v) => USER_VERB_LIST_22_V1_SET.has(v.v1.toLowerCase()))
+        ? verbs.filter((v) => USER_VERB_LIST_63_V1_SET.has(v.v1.toLowerCase()))
         : verbs;
     const pool = targetVerb
       ? [targetVerb, ...verbs.filter((v) => v.id !== targetVerb.id)]
@@ -436,7 +436,7 @@ export const IrregularVerbs: React.FC<IrregularVerbsProps> = ({
               className="flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 font-semibold text-xs sm:text-sm border border-emerald-500/30 transition-all"
             >
               <BookOpen className="w-4 h-4" />
-              <span>Kartochkalarda yodlash (66)</span>
+              <span>Kartochkalarda yodlash (189)</span>
             </button>
           </div>
         </div>
@@ -723,7 +723,7 @@ export const IrregularVerbs: React.FC<IrregularVerbsProps> = ({
               <div className="flex items-center gap-1.5 p-1 rounded-2xl bg-slate-900 border border-white/5 overflow-x-auto w-full sm:w-auto">
                 {[
                   { id: 'all', label: 'Barchasi' },
-                  { id: 'pack22', label: "22 ta fe'l" },
+                  { id: 'pack22', label: "63 ta fe'l" },
                   { id: 'learning', label: "O'rganilmoqda" },
                   { id: 'learned', label: 'Yodlangan' },
                   { id: 'difficult', label: 'Qiyin' },

@@ -20,7 +20,7 @@ import { speakWord } from '../utils/speech';
 import { Storage } from '../utils/storage';
 import { useToast } from '../components/Toast';
 import { NavTab } from '../components/Sidebar';
-import { USER_VERB_LIST_22, VerbList22Item } from '../data/userVerbList22';
+import { USER_VERB_LIST_63, VerbList22Item } from '../data/userVerbList22';
 
 interface FlashcardsProps {
   words: VocabularyWord[];
@@ -30,6 +30,7 @@ interface FlashcardsProps {
 
 type VerbFormType = 'V1' | 'V2' | 'V3';
 type Verb22Mode = 'mixed' | 'v1' | 'v2' | 'v3';
+type VerbBatch = 'all' | 'batch1' | 'batch2' | 'batch3';
 
 interface FlashcardItem extends VocabularyWord {
   verbForm?: VerbFormType;
@@ -75,10 +76,10 @@ function getFormPronunciation(item: VerbList22Item, form: VerbFormType): string 
   return parts[2] || parts[0] || item.pronunciation;
 }
 
-function buildMixedVerb66Deck(cards: FlashcardItem[]): FlashcardItem[] {
+function buildMixedVerbDeck(cards: FlashcardItem[]): FlashcardItem[] {
   if (cards.length <= 1) return cards;
-  // Start with #1 "be" (V1) so the deck opens clearly on V1, then mix all remaining V1/V2/V3 cards
-  const firstIdx = cards.findIndex((c) => c.verbNum === 1 && c.verbForm === 'V1');
+  // Start with the first V1 card in the selected batch, then mix all remaining V1/V2/V3 cards
+  const firstIdx = cards.findIndex((c) => c.verbForm === 'V1');
   const first = firstIdx >= 0 ? cards[firstIdx] : cards[0];
   const rest = cards.filter((_, idx) => idx !== (firstIdx >= 0 ? firstIdx : 0));
 
@@ -106,6 +107,7 @@ export const Flashcards: React.FC<FlashcardsProps> = ({
   // Active filter for deck
   const [filterMode, setFilterMode] = useState<'all' | 'verbs22' | 'learning' | 'difficult' | 'favorites'>('verbs22');
   const [verb22Mode, setVerb22Mode] = useState<Verb22Mode>('mixed');
+  const [verbBatch, setVerbBatch] = useState<VerbBatch>('all');
   const [viewMode, setViewMode] = useState<'single' | 'grid'>('single');
   const [includeArchived, setIncludeArchived] = useState(false);
   // Card orientation: default 'uz_to_en' (Front: Uzbek, Back: English)
@@ -131,13 +133,20 @@ export const Flashcards: React.FC<FlashcardsProps> = ({
   const sourceWords = includeArchived ? words : activeWords;
   const sourceIdsKey = useMemo(() => sourceWords.map((w) => w.id).sort().join('|'), [sourceWords]);
 
-  // Build 66 strictly separate flashcards (each V1, V2, V3 form is its own standalone card)
+  // Build 189 strictly separate flashcards (63 verbs × V1, V2, V3 standalone cards)
+  const verbBatchItems = useMemo<VerbList22Item[]>(() => {
+    if (verbBatch === 'batch1') return USER_VERB_LIST_63.filter((v) => v.num <= 22);
+    if (verbBatch === 'batch2') return USER_VERB_LIST_63.filter((v) => v.num >= 23 && v.num <= 43);
+    if (verbBatch === 'batch3') return USER_VERB_LIST_63.filter((v) => v.num >= 44);
+    return USER_VERB_LIST_63;
+  }, [verbBatch]);
+
   const verb22AllCards = useMemo<FlashcardItem[]>(() => {
     const byId = new Map<string, VocabularyWord>(words.map((w) => [w.id, w]));
     const cards: FlashcardItem[] = [];
     const forms: VerbFormType[] = ['V1', 'V2', 'V3'];
 
-    for (const item of USER_VERB_LIST_22) {
+    for (const item of verbBatchItems) {
       for (const form of forms) {
         const cardId = `verb22_${item.num}_${form}`;
         const existing = byId.get(cardId);
@@ -169,13 +178,13 @@ export const Flashcards: React.FC<FlashcardsProps> = ({
       }
     }
     return cards;
-  }, [words, v22FormStatuses]);
+  }, [words, v22FormStatuses, verbBatchItems]);
 
   const verb22Deck = useMemo<FlashcardItem[]>(() => {
     if (verb22Mode === 'v1') return verb22AllCards.filter((c) => c.verbForm === 'V1');
     if (verb22Mode === 'v2') return verb22AllCards.filter((c) => c.verbForm === 'V2');
     if (verb22Mode === 'v3') return verb22AllCards.filter((c) => c.verbForm === 'V3');
-    return buildMixedVerb66Deck(verb22AllCards);
+    return buildMixedVerbDeck(verb22AllCards);
   }, [verb22AllCards, verb22Mode]);
 
   // Deck state
@@ -187,17 +196,18 @@ export const Flashcards: React.FC<FlashcardsProps> = ({
   // References to prevent resetting deck position during active review
   const prevFilterModeRef = useRef(filterMode);
   const prevVerb22ModeRef = useRef(verb22Mode);
+  const prevVerbBatchRef = useRef(verbBatch);
   const prevSourceIdsKeyRef = useRef(sourceIdsKey);
   const deckInitializedRef = useRef(false);
 
   // Helper for user-scoped flashcard progress storage key
   const getIndexStorageKey = useCallback(
-    (mode: string, subMode: Verb22Mode = verb22Mode) => {
+    (mode: string, subMode: Verb22Mode = verb22Mode, batch: VerbBatch = verbBatch) => {
       const uid = Storage.getCurrentUserId();
-      const suffix = mode === 'verbs22' ? `verbs22_${subMode}` : mode;
+      const suffix = mode === 'verbs22' ? `verbs63_${batch}_${subMode}` : mode;
       return uid ? `vocabai_${uid}_flashcard_idx_${suffix}` : `vocabai_flashcard_idx_${suffix}`;
     },
-    [verb22Mode]
+    [verb22Mode, verbBatch]
   );
 
   // Helper to get filtered word list based on filterMode
@@ -219,13 +229,16 @@ export const Flashcards: React.FC<FlashcardsProps> = ({
     [verb22Deck]
   );
 
-  // Initialize or re-filter deck only when filter, sub-mode, or word pool membership changes
+  // Initialize or re-filter deck only when filter, sub-mode, batch, or word pool membership changes
   useEffect(() => {
     const filterChanged = prevFilterModeRef.current !== filterMode;
-    const subModeChanged = filterMode === 'verbs22' && prevVerb22ModeRef.current !== verb22Mode;
+    const subModeChanged =
+      filterMode === 'verbs22' &&
+      (prevVerb22ModeRef.current !== verb22Mode || prevVerbBatchRef.current !== verbBatch);
     const poolChanged = filterMode !== 'verbs22' && prevSourceIdsKeyRef.current !== sourceIdsKey;
     prevFilterModeRef.current = filterMode;
     prevVerb22ModeRef.current = verb22Mode;
+    prevVerbBatchRef.current = verbBatch;
     prevSourceIdsKeyRef.current = sourceIdsKey;
 
     const filtered = getFilteredWords(sourceWords, filterMode);
@@ -236,7 +249,7 @@ export const Flashcards: React.FC<FlashcardsProps> = ({
       let initialIdx = 0;
       if (!poolChanged) {
         try {
-          const saved = localStorage.getItem(getIndexStorageKey(filterMode, verb22Mode));
+          const saved = localStorage.getItem(getIndexStorageKey(filterMode, verb22Mode, verbBatch));
           if (saved) {
             const parsed = parseInt(saved, 10);
             if (!isNaN(parsed) && parsed >= 0 && parsed < filtered.length) {
@@ -258,12 +271,17 @@ export const Flashcards: React.FC<FlashcardsProps> = ({
         return prevDeck.map((item) => wordMap.get(item.id) || item);
       });
     }
-  }, [sourceWords, sourceIdsKey, filterMode, verb22Mode, verb22Deck, getFilteredWords, getIndexStorageKey]);
+  }, [sourceWords, sourceIdsKey, filterMode, verb22Mode, verbBatch, verb22Deck, getFilteredWords, getIndexStorageKey]);
 
   const currentCard = deck[currentIndex];
 
   const speakCard = useCallback((card?: FlashcardItem) => {
     if (!card?.word) return;
+    // Pronounce past/participle form of "read" as /red/
+    if (card.verbNum === 40 && card.verbForm && card.verbForm !== 'V1') {
+      speakWord('red');
+      return;
+    }
     // Pronounce the exact form on this card cleanly (e.g. "was, were" for "was/were")
     speakWord(card.word.replace(/\//g, ', '));
   }, []);
@@ -521,7 +539,7 @@ export const Flashcards: React.FC<FlashcardsProps> = ({
         {/* Filter Tabs */}
         <div className="flex items-center gap-1.5 p-1 rounded-2xl bg-slate-900 border border-white/5 overflow-x-auto">
           {[
-            { id: 'verbs22', label: "22 ta fe'l (66)" },
+            { id: 'verbs22', label: "Fe'llar (189)" },
             { id: 'all', label: 'Barchasi' },
             { id: 'learning', label: "O'rganilmoqda" },
             { id: 'difficult', label: "Qiyin so'zlar" },
@@ -611,32 +629,60 @@ export const Flashcards: React.FC<FlashcardsProps> = ({
         </div>
       </div>
 
-      {/* Sub-mode switcher for 22 irregular verbs (66 separate V1/V2/V3 cards) */}
+      {/* Sub-mode switcher for all 63 irregular verbs (189 separate V1/V2/V3 cards) */}
       {filterMode === 'verbs22' && (
-        <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 rounded-2xl bg-slate-900/70 border border-white/5">
-          <div className="flex flex-wrap items-center gap-1.5">
-            {[
-              { id: 'mixed' as Verb22Mode, label: 'Aralash (66)' },
-              { id: 'v1' as Verb22Mode, label: 'V1 (22)' },
-              { id: 'v2' as Verb22Mode, label: 'V2 (22)' },
-              { id: 'v3' as Verb22Mode, label: 'V3 (22)' },
-            ].map((sub) => (
-              <button
-                key={sub.id}
-                onClick={() => setVerb22Mode(sub.id)}
-                className={`px-3 py-1 rounded-xl text-xs font-semibold transition-all border ${
-                  verb22Mode === sub.id
-                    ? 'bg-sky-500/20 text-sky-200 border-sky-400/40'
-                    : 'bg-slate-950/50 text-slate-400 border-white/5 hover:text-white'
-                }`}
-              >
-                {sub.label}
-              </button>
-            ))}
+        <div className="space-y-2 px-4 py-3 rounded-2xl bg-slate-900/70 border border-white/5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {[
+                { id: 'all' as VerbBatch, label: "Hammasi (63 fe'l)" },
+                { id: 'batch1' as VerbBatch, label: "1-to'plam (1–22)" },
+                { id: 'batch2' as VerbBatch, label: "2-to'plam (23–43)" },
+                { id: 'batch3' as VerbBatch, label: "3-to'plam (44–63)" },
+              ].map((b) => (
+                <button
+                  key={b.id}
+                  onClick={() => setVerbBatch(b.id)}
+                  className={`px-3 py-1 rounded-xl text-xs font-semibold transition-all border ${
+                    verbBatch === b.id
+                      ? 'bg-amber-400/20 text-amber-200 border-amber-400/40'
+                      : 'bg-slate-950/50 text-slate-400 border-white/5 hover:text-white'
+                  }`}
+                >
+                  {b.label}
+                </button>
+              ))}
+            </div>
+            <span className="text-[11px] text-slate-400">
+              {verbBatchItems.length} fe'l • {verb22AllCards.length} alohida karta
+            </span>
           </div>
-          <span className="text-[11px] text-slate-400">
-            Har bir V1, V2 va V3 shakl alohida kartochkada
-          </span>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-white/5">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {[
+                { id: 'mixed' as Verb22Mode, label: `Aralash (${verb22AllCards.length})` },
+                { id: 'v1' as Verb22Mode, label: `V1 (${verbBatchItems.length})` },
+                { id: 'v2' as Verb22Mode, label: `V2 (${verbBatchItems.length})` },
+                { id: 'v3' as Verb22Mode, label: `V3 (${verbBatchItems.length})` },
+              ].map((sub) => (
+                <button
+                  key={sub.id}
+                  onClick={() => setVerb22Mode(sub.id)}
+                  className={`px-3 py-1 rounded-xl text-xs font-semibold transition-all border ${
+                    verb22Mode === sub.id
+                      ? 'bg-sky-500/20 text-sky-200 border-sky-400/40'
+                      : 'bg-slate-950/50 text-slate-400 border-white/5 hover:text-white'
+                  }`}
+                >
+                  {sub.label}
+                </button>
+              ))}
+            </div>
+            <span className="text-[11px] text-slate-400">
+              Har bir V1, V2 va V3 shakl alohida kartochkada
+            </span>
+          </div>
         </div>
       )}
 
