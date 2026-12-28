@@ -28,6 +28,74 @@ interface FlashcardsProps {
   onNavigate: (tab: NavTab) => void;
 }
 
+type VerbFormType = 'V1' | 'V2' | 'V3';
+type Verb22Mode = 'mixed' | 'v1' | 'v2' | 'v3';
+
+interface FlashcardItem extends VocabularyWord {
+  verbForm?: VerbFormType;
+  verbNum?: number;
+  baseWordId?: string;
+  verbItem?: VerbList22Item;
+}
+
+const VERB_FORM_META: Record<
+  VerbFormType,
+  { short: string; full: string; uzLabel: string; badgeClass: string; boxClass: string; textClass: string }
+> = {
+  V1: {
+    short: 'V1 • Base',
+    full: 'V1 • Base form',
+    uzLabel: "asosiy shakl (V1)",
+    badgeClass: 'bg-sky-500/15 text-sky-300 border-sky-400/30',
+    boxClass: 'bg-sky-500/10 border-sky-400/25',
+    textClass: 'text-sky-200',
+  },
+  V2: {
+    short: 'V2 • Past',
+    full: 'V2 • Past Simple',
+    uzLabel: "o'tgan zamon (V2)",
+    badgeClass: 'bg-amber-400/15 text-amber-300 border-amber-400/30',
+    boxClass: 'bg-amber-400/10 border-amber-400/30',
+    textClass: 'text-amber-200',
+  },
+  V3: {
+    short: 'V3 • Part.',
+    full: 'V3 • Past Participle',
+    uzLabel: "o'tgan zamon sifatdoshi (V3)",
+    badgeClass: 'bg-emerald-500/15 text-emerald-300 border-emerald-400/30',
+    boxClass: 'bg-emerald-500/10 border-emerald-400/30',
+    textClass: 'text-emerald-200',
+  },
+};
+
+function getFormPronunciation(item: VerbList22Item, form: VerbFormType): string {
+  const parts = item.pronunciation.split('—').map((p) => p.trim());
+  if (form === 'V1') return parts[0] || item.pronunciation;
+  if (form === 'V2') return parts[1] || parts[0] || item.pronunciation;
+  return parts[2] || parts[0] || item.pronunciation;
+}
+
+function buildMixedVerb66Deck(cards: FlashcardItem[]): FlashcardItem[] {
+  if (cards.length <= 1) return cards;
+  // Start with #1 "be" (V1) so the deck opens clearly on V1, then mix all remaining V1/V2/V3 cards
+  const firstIdx = cards.findIndex((c) => c.verbNum === 1 && c.verbForm === 'V1');
+  const first = firstIdx >= 0 ? cards[firstIdx] : cards[0];
+  const rest = cards.filter((_, idx) => idx !== (firstIdx >= 0 ? firstIdx : 0));
+
+  // Deterministic pseudo-shuffle so cards stay in a stable mixed order across re-renders
+  const hash = (s: string) => {
+    let h = 2166136261;
+    for (let i = 0; i < s.length; i++) {
+      h ^= s.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return h >>> 0;
+  };
+  rest.sort((a, b) => hash(a.id) - hash(b.id));
+
+  return [first, ...rest];
+}
+
 export const Flashcards: React.FC<FlashcardsProps> = ({
   words,
   onRefreshWords,
@@ -37,81 +105,106 @@ export const Flashcards: React.FC<FlashcardsProps> = ({
 
   // Active filter for deck
   const [filterMode, setFilterMode] = useState<'all' | 'verbs22' | 'learning' | 'difficult' | 'favorites'>('verbs22');
+  const [verb22Mode, setVerb22Mode] = useState<Verb22Mode>('mixed');
   const [viewMode, setViewMode] = useState<'single' | 'grid'>('single');
   const [includeArchived, setIncludeArchived] = useState(false);
   // Card orientation: default 'uz_to_en' (Front: Uzbek, Back: English)
   const [cardOrientation, setCardOrientation] = useState<'uz_to_en' | 'en_to_uz'>('uz_to_en');
 
-  const verb22Map = useMemo(
-    () => new Map<string, VerbList22Item>(USER_VERB_LIST_22.map((v) => [v.v1.toLowerCase(), v])),
-    []
-  );
+  const getFormStatusStorageKey = useCallback(() => {
+    const uid = Storage.getCurrentUserId();
+    return uid ? `vocabai_${uid}_v22_form_status` : 'vocabai_v22_form_status';
+  }, []);
+
+  const [v22FormStatuses, setV22FormStatuses] = useState<Record<string, VocabularyWord['status']>>(() => {
+    try {
+      const uid = Storage.getCurrentUserId();
+      const raw = localStorage.getItem(uid ? `vocabai_${uid}_v22_form_status` : 'vocabai_v22_form_status');
+      return raw ? JSON.parse(raw) : {};
+    } catch {
+      return {};
+    }
+  });
 
   const activeWords = useMemo(() => words.filter((w) => !w.isArchived), [words]);
   const archivedCount = useMemo(() => words.filter((w) => Boolean(w.isArchived)).length, [words]);
   const sourceWords = includeArchived ? words : activeWords;
   const sourceIdsKey = useMemo(() => sourceWords.map((w) => w.id).sort().join('|'), [sourceWords]);
 
-  // Build ordered 22-verb flashcard deck linked to stored VocabularyWord records
-  const verb22Deck = useMemo<VocabularyWord[]>(() => {
+  // Build 66 separate flashcards (V1, V2, V3 each as its own card)
+  const verb22AllCards = useMemo<FlashcardItem[]>(() => {
     const byLower = new Map<string, VocabularyWord>(
       words.map((w) => [w.word.toLowerCase().trim(), w])
     );
-    return USER_VERB_LIST_22.map((item) => {
+    const cards: FlashcardItem[] = [];
+    const forms: VerbFormType[] = ['V1', 'V2', 'V3'];
+
+    for (const item of USER_VERB_LIST_22) {
       const existing = byLower.get(item.v1.toLowerCase());
-      const defText = `V1: ${item.v1} (${item.v1Uz}) • V2: ${item.v2} (${item.v2Uz}) • V3: ${item.v3} (${item.v3Uz})`;
-      if (existing) {
-        return {
-          ...existing,
-          translation: item.v1Uz,
-          definition: defText,
+      for (const form of forms) {
+        const cardId = `verb22_${item.num}_${form}`;
+        const formWord = form === 'V1' ? item.v1 : form === 'V2' ? item.v2 : item.v3;
+        const formUz = form === 'V1' ? item.v1Uz : form === 'V2' ? item.v2Uz : item.v3Uz;
+        const formPron = getFormPronunciation(item, form);
+        const savedStatus = v22FormStatuses[cardId];
+
+        cards.push({
+          id: cardId,
+          baseWordId: existing?.id,
+          verbForm: form,
+          verbNum: item.num,
+          verbItem: item,
+          word: formWord,
+          translation: formUz,
+          definition: `${item.v1} (${item.v1Uz})  →  ${item.v2} (${item.v2Uz})  →  ${item.v3} (${item.v3Uz})`,
           example: item.example,
-          pronunciation: item.pronunciation,
-          partOfSpeech: 'irregular verb',
-        };
+          pronunciation: formPron,
+          partOfSpeech: VERB_FORM_META[form].full,
+          status: savedStatus || (form === 'V1' && existing ? existing.status : 'learning'),
+          isFavorite: Boolean(form === 'V1' && existing?.isFavorite),
+          reviewCount: existing?.reviewCount || 0,
+          correctCount: existing?.correctCount || 0,
+          incorrectCount: existing?.incorrectCount || 0,
+          intervalDays: existing?.intervalDays || 1,
+          createdAt: existing?.createdAt || new Date().toISOString(),
+        });
       }
-      return {
-        id: `verb22_${item.num}_${item.v1}`,
-        word: item.v1,
-        translation: item.v1Uz,
-        definition: defText,
-        example: item.example,
-        pronunciation: item.pronunciation,
-        partOfSpeech: 'irregular verb',
-        status: 'learning',
-        isFavorite: false,
-        reviewCount: 0,
-        correctCount: 0,
-        incorrectCount: 0,
-        intervalDays: 1,
-        createdAt: new Date().toISOString(),
-      };
-    });
-  }, [words]);
+    }
+    return cards;
+  }, [words, v22FormStatuses]);
+
+  const verb22Deck = useMemo<FlashcardItem[]>(() => {
+    if (verb22Mode === 'v1') return verb22AllCards.filter((c) => c.verbForm === 'V1');
+    if (verb22Mode === 'v2') return verb22AllCards.filter((c) => c.verbForm === 'V2');
+    if (verb22Mode === 'v3') return verb22AllCards.filter((c) => c.verbForm === 'V3');
+    return buildMixedVerb66Deck(verb22AllCards);
+  }, [verb22AllCards, verb22Mode]);
 
   // Deck state
-  const [deck, setDeck] = useState<VocabularyWord[]>([]);
+  const [deck, setDeck] = useState<FlashcardItem[]>([]);
   const [currentIndex, setCurrentIndex] = useState(0);
   const [isFlipped, setIsFlipped] = useState(false);
   const [isDeckCompleted, setIsDeckCompleted] = useState(false);
 
   // References to prevent resetting deck position during active review
   const prevFilterModeRef = useRef(filterMode);
+  const prevVerb22ModeRef = useRef(verb22Mode);
   const prevSourceIdsKeyRef = useRef(sourceIdsKey);
   const deckInitializedRef = useRef(false);
 
   // Helper for user-scoped flashcard progress storage key
   const getIndexStorageKey = useCallback(
-    (mode: string) => {
+    (mode: string, subMode: Verb22Mode = verb22Mode) => {
       const uid = Storage.getCurrentUserId();
-      return uid ? `vocabai_${uid}_flashcard_idx_${mode}` : `vocabai_flashcard_idx_${mode}`;
+      const suffix = mode === 'verbs22' ? `verbs22_${subMode}` : mode;
+      return uid ? `vocabai_${uid}_flashcard_idx_${suffix}` : `vocabai_flashcard_idx_${suffix}`;
     },
-    []
+    [verb22Mode]
   );
 
   // Helper to get filtered word list based on filterMode
   const getFilteredWords = useCallback(
-    (pool: VocabularyWord[], mode: typeof filterMode) => {
+    (pool: VocabularyWord[], mode: typeof filterMode): FlashcardItem[] => {
       if (mode === 'verbs22') {
         return [...verb22Deck];
       }
@@ -128,22 +221,24 @@ export const Flashcards: React.FC<FlashcardsProps> = ({
     [verb22Deck]
   );
 
-  // Initialize or re-filter deck only when filter or word pool membership changes
+  // Initialize or re-filter deck only when filter, sub-mode, or word pool membership changes
   useEffect(() => {
     const filterChanged = prevFilterModeRef.current !== filterMode;
-    const poolChanged = prevSourceIdsKeyRef.current !== sourceIdsKey;
+    const subModeChanged = filterMode === 'verbs22' && prevVerb22ModeRef.current !== verb22Mode;
+    const poolChanged = filterMode !== 'verbs22' && prevSourceIdsKeyRef.current !== sourceIdsKey;
     prevFilterModeRef.current = filterMode;
+    prevVerb22ModeRef.current = verb22Mode;
     prevSourceIdsKeyRef.current = sourceIdsKey;
 
     const filtered = getFilteredWords(sourceWords, filterMode);
 
-    if (!deckInitializedRef.current || filterChanged || poolChanged) {
+    if (!deckInitializedRef.current || filterChanged || subModeChanged || poolChanged) {
       deckInitializedRef.current = true;
       setDeck(filtered);
       let initialIdx = 0;
       if (!poolChanged) {
         try {
-          const saved = localStorage.getItem(getIndexStorageKey(filterMode));
+          const saved = localStorage.getItem(getIndexStorageKey(filterMode, verb22Mode));
           if (saved) {
             const parsed = parseInt(saved, 10);
             if (!isNaN(parsed) && parsed >= 0 && parsed < filtered.length) {
@@ -160,28 +255,20 @@ export const Flashcards: React.FC<FlashcardsProps> = ({
       // update word data in place without resetting currentIndex or restarting deck
       setDeck((prevDeck) => {
         if (prevDeck.length === 0) return filtered;
-        const lookupPool = filterMode === 'verbs22' ? verb22Deck : sourceWords;
+        const lookupPool: FlashcardItem[] = filterMode === 'verbs22' ? verb22Deck : sourceWords;
         const wordMap = new Map(lookupPool.map((w) => [w.id, w]));
         return prevDeck.map((item) => wordMap.get(item.id) || item);
       });
     }
-  }, [sourceWords, sourceIdsKey, filterMode, verb22Deck, getFilteredWords, getIndexStorageKey]);
+  }, [sourceWords, sourceIdsKey, filterMode, verb22Mode, verb22Deck, getFilteredWords, getIndexStorageKey]);
 
   const currentCard = deck[currentIndex];
-  const currentVerb22 = currentCard ? verb22Map.get(currentCard.word.toLowerCase().trim()) : undefined;
 
-  const speakCard = useCallback(
-    (card?: VocabularyWord) => {
-      if (!card?.word) return;
-      const v22 = verb22Map.get(card.word.toLowerCase().trim());
-      if (v22) {
-        speakWord(`${v22.v1}, ${v22.v2.replace('/', ', ')}, ${v22.v3}`);
-      } else {
-        speakWord(card.word);
-      }
-    },
-    [verb22Map]
-  );
+  const speakCard = useCallback((card?: FlashcardItem) => {
+    if (!card?.word) return;
+    // Pronounce the exact form on this card cleanly (e.g. "was, were" for "was/were")
+    speakWord(card.word.replace(/\//g, ', '));
+  }, []);
 
   // Flip card
   const handleFlip = () => {
@@ -252,13 +339,31 @@ export const Flashcards: React.FC<FlashcardsProps> = ({
   const handleRate = (rating: RatingLevel) => {
     if (!currentCard) return;
 
-    // 1. Rate word and persist in storage & Supabase
-    Storage.rateWord(currentCard.id, rating);
+    if (currentCard.verbForm) {
+      const nextStatus: VocabularyWord['status'] =
+        rating === 'again' || rating === 'hard' ? 'difficult' : 'learned';
+      setV22FormStatuses((prev) => {
+        const updated = { ...prev, [currentCard.id]: nextStatus };
+        try {
+          localStorage.setItem(getFormStatusStorageKey(), JSON.stringify(updated));
+        } catch (e) {}
+        return updated;
+      });
+      if (currentCard.verbForm === 'V1' && currentCard.baseWordId) {
+        Storage.rateWord(currentCard.baseWordId, rating);
+        onRefreshWords();
+      }
+    } else {
+      // 1. Rate word and persist in storage & Supabase
+      Storage.rateWord(currentCard.id, rating);
+      // 3. Inform parent app to sync stats
+      onRefreshWords();
+    }
 
     if (rating === 'again') {
       toast.info(`"${currentCard.word}" takrorlash uchun kiritildi.`);
     } else if (rating === 'hard') {
-      toast.info(`"${currentCard.word}" o'rganilmoqda (Hard) deb saqlandi.`);
+      toast.info(`"${currentCard.word}" qiyin (Hard) deb belgilandi.`);
     } else if (rating === 'good') {
       toast.success(`"${currentCard.word}" yodlanganlarga (Good) qo'shildi! ✅`);
     } else if (rating === 'easy') {
@@ -280,17 +385,19 @@ export const Flashcards: React.FC<FlashcardsProps> = ({
         localStorage.removeItem(getIndexStorageKey(filterMode));
       } catch (e) {}
     }
-
-    // 3. Inform parent app to sync stats
-    onRefreshWords();
   };
 
   // Toggle favorite
-  const handleToggleFavorite = (e: React.MouseEvent, wordId: string) => {
+  const handleToggleFavorite = (e: React.MouseEvent, card: FlashcardItem) => {
     e.stopPropagation();
-    const isFav = Storage.toggleFavorite(wordId);
+    const targetId = card.verbForm ? card.baseWordId : card.id;
+    if (!targetId) {
+      toast.info("Bu fe'lni sevimlilarga qo'shish uchun asosiy V1 kartasidan foydalaning");
+      return;
+    }
+    const isFav = Storage.toggleFavorite(targetId);
     onRefreshWords();
-    toast.info(isFav ? 'Sevimlilarga qo\'shildi' : 'Sevimlilardan olib tashlandi');
+    toast.info(isFav ? "Sevimlilarga qo'shildi" : 'Sevimlilardan olib tashlandi');
   };
 
   // Keyboard navigation
@@ -416,7 +523,7 @@ export const Flashcards: React.FC<FlashcardsProps> = ({
         {/* Filter Tabs */}
         <div className="flex items-center gap-1.5 p-1 rounded-2xl bg-slate-900 border border-white/5 overflow-x-auto">
           {[
-            { id: 'verbs22', label: "22 ta fe'l" },
+            { id: 'verbs22', label: "22 ta fe'l (66)" },
             { id: 'all', label: 'Barchasi' },
             { id: 'learning', label: "O'rganilmoqda" },
             { id: 'difficult', label: "Qiyin so'zlar" },
@@ -506,6 +613,35 @@ export const Flashcards: React.FC<FlashcardsProps> = ({
         </div>
       </div>
 
+      {/* Sub-mode switcher for 22 irregular verbs (66 separate V1/V2/V3 cards) */}
+      {filterMode === 'verbs22' && (
+        <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 rounded-2xl bg-slate-900/70 border border-white/5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {[
+              { id: 'mixed' as Verb22Mode, label: 'Aralash (66)' },
+              { id: 'v1' as Verb22Mode, label: 'V1 (22)' },
+              { id: 'v2' as Verb22Mode, label: 'V2 (22)' },
+              { id: 'v3' as Verb22Mode, label: 'V3 (22)' },
+            ].map((sub) => (
+              <button
+                key={sub.id}
+                onClick={() => setVerb22Mode(sub.id)}
+                className={`px-3 py-1 rounded-xl text-xs font-semibold transition-all border ${
+                  verb22Mode === sub.id
+                    ? 'bg-sky-500/20 text-sky-200 border-sky-400/40'
+                    : 'bg-slate-950/50 text-slate-400 border-white/5 hover:text-white'
+                }`}
+              >
+                {sub.label}
+              </button>
+            ))}
+          </div>
+          <span className="text-[11px] text-slate-400">
+            Har bir V1, V2 va V3 shakl alohida kartochkada
+          </span>
+        </div>
+      )}
+
       {deck.length === 0 ? (
         <div className="p-12 text-center rounded-3xl bg-slate-900/40 border border-white/5 space-y-3">
           <p className="text-slate-400 text-sm">
@@ -578,7 +714,7 @@ export const Flashcards: React.FC<FlashcardsProps> = ({
                       {currentCard.status}
                     </span>
                     <button
-                      onClick={(e) => handleToggleFavorite(e, currentCard.id)}
+                      onClick={(e) => handleToggleFavorite(e, currentCard)}
                       className="p-1 text-slate-500 hover:text-amber-400 transition-colors"
                     >
                       <Star
@@ -619,8 +755,16 @@ export const Flashcards: React.FC<FlashcardsProps> = ({
                             </>
                           )}
                         </span>
-                        <span className="px-2.5 py-1 rounded-lg bg-slate-800/80 text-amber-300 font-medium">
-                          {currentCard.partOfSpeech || 'word'}
+                        <span
+                          className={`px-2.5 py-1 rounded-lg font-bold border ${
+                            currentCard.verbForm
+                              ? VERB_FORM_META[currentCard.verbForm].badgeClass
+                              : 'bg-slate-800/80 text-amber-300 border-transparent'
+                          }`}
+                        >
+                          {currentCard.verbForm
+                            ? `#${currentCard.verbNum} • ${VERB_FORM_META[currentCard.verbForm].full}`
+                            : currentCard.partOfSpeech || 'word'}
                         </span>
                       </div>
 
@@ -630,44 +774,23 @@ export const Flashcards: React.FC<FlashcardsProps> = ({
                           <h2 className="text-3xl sm:text-5xl font-black text-amber-300 tracking-tight leading-tight">
                             {currentCard.translation}
                           </h2>
-                          {currentVerb22 ? (
-                            <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
-                              <span className="px-3 py-1 rounded-xl bg-amber-400/10 border border-amber-400/25 text-amber-200 text-xs sm:text-sm font-semibold">
-                                V2: {currentVerb22.v2Uz}
-                              </span>
-                              <span className="px-3 py-1 rounded-xl bg-emerald-500/10 border border-emerald-500/25 text-emerald-300 text-xs sm:text-sm font-semibold">
-                                V3: {currentVerb22.v3Uz}
-                              </span>
-                            </div>
-                          ) : null}
                           <p className="text-xs sm:text-sm text-slate-400 font-light">
-                            {currentVerb22
-                              ? "Ushbu fe'lning 3 ta inglizcha shaklini (V1 • V2 • V3) eslashga harakat qiling"
+                            {currentCard.verbForm
+                              ? `Ushbu fe'lning ${VERB_FORM_META[currentCard.verbForm].uzLabel} inglizcha shaklini eslashga harakat qiling`
                               : "Ushbu so'zning inglizcha shakli va talaffuzini eslashga harakat qiling"}
                           </p>
                         </div>
                       ) : (
                         <div className="text-center my-auto space-y-4">
-                          {currentVerb22 ? (
-                            <div className="grid grid-cols-3 gap-2.5 sm:gap-4 max-w-xl mx-auto">
-                              <div className="p-3 sm:p-4 rounded-2xl bg-slate-900/90 border border-white/10">
-                                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block mb-1">V1 (Base)</span>
-                                <span className="text-lg sm:text-2xl font-black text-white">{currentVerb22.v1}</span>
-                              </div>
-                              <div className="p-3 sm:p-4 rounded-2xl bg-amber-400/10 border border-amber-400/25">
-                                <span className="text-[10px] font-bold uppercase tracking-wider text-amber-300 block mb-1">V2 (Past)</span>
-                                <span className="text-lg sm:text-2xl font-black text-amber-200">{currentVerb22.v2}</span>
-                              </div>
-                              <div className="p-3 sm:p-4 rounded-2xl bg-emerald-500/10 border border-emerald-500/25">
-                                <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-400 block mb-1">V3 (Part.)</span>
-                                <span className="text-lg sm:text-2xl font-black text-emerald-300">{currentVerb22.v3}</span>
-                              </div>
-                            </div>
-                          ) : (
-                            <h2 className="text-3xl sm:text-5xl font-black text-white tracking-tight">
-                              {currentCard.word}
-                            </h2>
-                          )}
+                          <h2
+                            className={`text-4xl sm:text-6xl font-black tracking-tight ${
+                              currentCard.verbForm
+                                ? VERB_FORM_META[currentCard.verbForm].textClass
+                                : 'text-white'
+                            }`}
+                          >
+                            {currentCard.word}
+                          </h2>
 
                           <div className="flex items-center justify-center gap-2.5">
                             <button
@@ -701,7 +824,7 @@ export const Flashcards: React.FC<FlashcardsProps> = ({
                     </div>
 
                     {/* BACK OF CARD */}
-                    <div className="absolute inset-0 backface-hidden rotate-y-180 rounded-3xl bg-gradient-to-br from-[#121c33] via-[#0f172a] to-[#0a101f] border border-amber-400/30 p-8 sm:p-10 flex flex-col justify-between shadow-2xl">
+                    <div className="absolute inset-0 backface-hidden rotate-y-180 rounded-3xl bg-gradient-to-br from-[#121c33] via-[#0f172a] to-[#0a101f] border border-amber-400/30 p-6 sm:p-9 flex flex-col justify-between shadow-2xl overflow-y-auto">
                       {/* Top Header */}
                       <div className="flex items-center justify-between text-xs text-slate-400">
                         <span className="font-semibold uppercase tracking-widest text-amber-400/90 flex items-center gap-1.5">
@@ -732,53 +855,79 @@ export const Flashcards: React.FC<FlashcardsProps> = ({
                       </div>
 
                       {/* Middle: Content */}
-                      {currentVerb22 ? (
-                        <div className="text-center my-auto space-y-3.5">
-                          <div className="grid grid-cols-3 gap-2 sm:gap-3.5 max-w-xl mx-auto">
-                            <div className="p-3 sm:p-4 rounded-2xl bg-slate-900/90 border border-white/10">
-                              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block mb-1">
-                                V1 (Base)
-                              </span>
-                              <div className="text-base sm:text-2xl font-black text-white">
-                                {currentVerb22.v1}
-                              </div>
-                              <div className="text-[11px] sm:text-xs text-slate-300 mt-1 font-medium">
-                                {currentVerb22.v1Uz}
-                              </div>
-                            </div>
-
-                            <div className="p-3 sm:p-4 rounded-2xl bg-amber-400/10 border border-amber-400/30">
-                              <span className="text-[10px] font-bold uppercase tracking-wider text-amber-300 block mb-1">
-                                V2 (Past)
-                              </span>
-                              <div className="text-base sm:text-2xl font-black text-amber-200">
-                                {currentVerb22.v2}
-                              </div>
-                              <div className="text-[11px] sm:text-xs text-amber-100/80 mt-1 font-medium">
-                                {currentVerb22.v2Uz}
-                              </div>
-                            </div>
-
-                            <div className="p-3 sm:p-4 rounded-2xl bg-emerald-500/10 border border-emerald-500/30">
-                              <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-400 block mb-1">
-                                V3 (Part.)
-                              </span>
-                              <div className="text-base sm:text-2xl font-black text-emerald-300">
-                                {currentVerb22.v3}
-                              </div>
-                              <div className="text-[11px] sm:text-xs text-emerald-100/80 mt-1 font-medium">
-                                {currentVerb22.v3Uz}
-                              </div>
-                            </div>
+                      {currentCard.verbForm && currentCard.verbItem ? (
+                        <div className="text-center my-auto space-y-2.5">
+                          <div className="inline-flex items-center gap-2">
+                            <span
+                              className={`px-3 py-0.5 rounded-full text-[11px] font-bold border ${
+                                VERB_FORM_META[currentCard.verbForm].badgeClass
+                              }`}
+                            >
+                              #{currentCard.verbNum} • {VERB_FORM_META[currentCard.verbForm].full}
+                            </span>
                           </div>
 
-                          <div className="font-mono text-amber-300 text-xs sm:text-sm bg-amber-400/10 px-3 py-1 rounded-full border border-amber-400/20 inline-block">
-                            {currentVerb22.pronunciation}
+                          {cardOrientation === 'uz_to_en' ? (
+                            <div className="space-y-1">
+                              <h3
+                                className={`text-3xl sm:text-5xl font-black tracking-tight ${
+                                  VERB_FORM_META[currentCard.verbForm].textClass
+                                }`}
+                              >
+                                {currentCard.word}
+                              </h3>
+                              <p className="text-sm sm:text-base font-semibold text-slate-300">
+                                {currentCard.translation}
+                              </p>
+                            </div>
+                          ) : (
+                            <div className="space-y-1">
+                              <h3 className="text-2xl sm:text-4xl font-black text-amber-300 tracking-tight">
+                                {currentCard.translation}
+                              </h3>
+                              <p
+                                className={`text-sm sm:text-base font-bold ${
+                                  VERB_FORM_META[currentCard.verbForm].textClass
+                                }`}
+                              >
+                                {currentCard.word}
+                              </p>
+                            </div>
+                          )}
+
+                          <div className="font-mono text-amber-300 text-xs sm:text-sm bg-amber-400/10 px-3 py-0.5 rounded-full border border-amber-400/20 inline-block">
+                            {currentCard.pronunciation}
                           </div>
 
-                          <div className="p-3 rounded-xl bg-slate-900/70 border border-white/5 text-xs text-slate-300 max-w-lg mx-auto space-y-0.5">
-                            <p className="italic">"{currentVerb22.example}"</p>
-                            <p className="text-slate-400 text-[11px]">{currentVerb22.exampleTranslation}</p>
+                          <div className="flex flex-wrap items-center justify-center gap-1.5 text-[11px]">
+                            {(['V1', 'V2', 'V3'] as VerbFormType[]).map((f) => {
+                              const label =
+                                f === 'V1'
+                                  ? currentCard.verbItem!.v1
+                                  : f === 'V2'
+                                  ? currentCard.verbItem!.v2
+                                  : currentCard.verbItem!.v3;
+                              const isCurrent = f === currentCard.verbForm;
+                              return (
+                                <span
+                                  key={f}
+                                  className={`px-2 py-0.5 rounded-lg border ${
+                                    isCurrent
+                                      ? `${VERB_FORM_META[f].badgeClass} font-bold`
+                                      : 'bg-slate-900/60 text-slate-500 border-white/5'
+                                  }`}
+                                >
+                                  {f}: {label}
+                                </span>
+                              );
+                            })}
+                          </div>
+
+                          <div className="p-2.5 rounded-xl bg-slate-900/70 border border-white/5 text-xs text-slate-300 max-w-lg mx-auto space-y-0.5">
+                            <p className="italic">"{currentCard.verbItem.example}"</p>
+                            <p className="text-slate-400 text-[11px]">
+                              {currentCard.verbItem.exampleTranslation}
+                            </p>
                           </div>
                         </div>
                       ) : cardOrientation === 'uz_to_en' ? (
@@ -928,78 +1077,67 @@ export const Flashcards: React.FC<FlashcardsProps> = ({
               }}
               className="p-5 rounded-2xl bg-[#0d1322] border border-white/5 hover:border-amber-400/40 cursor-pointer transition-all hover:-translate-y-1 shadow-lg flex flex-col justify-between"
             >
-              {(() => {
-                const v22 = verb22Map.get(item.word.toLowerCase().trim());
-                return (
-                  <div>
-                    <div className="flex items-start justify-between mb-2">
-                      <span className="text-[10px] uppercase font-bold text-amber-400 bg-amber-400/10 px-2 py-0.5 rounded-full border border-amber-400/20">
-                        {v22 ? `#${v22.num} • V1 / V2 / V3` : item.partOfSpeech || 'word'}
-                      </span>
-                      <button
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          speakCard(item);
-                        }}
-                        className="text-slate-500 hover:text-amber-300 transition-colors p-1"
-                      >
-                        <Volume2 className="w-4 h-4" />
-                      </button>
-                    </div>
+              <div>
+                <div className="flex items-start justify-between mb-3">
+                  <span
+                    className={`text-[10px] uppercase font-bold px-2 py-0.5 rounded-full border ${
+                      item.verbForm
+                        ? VERB_FORM_META[item.verbForm].badgeClass
+                        : 'text-amber-400 bg-amber-400/10 border-amber-400/20'
+                    }`}
+                  >
+                    {item.verbForm
+                      ? `#${item.verbNum} • ${VERB_FORM_META[item.verbForm].short}`
+                      : item.partOfSpeech || 'word'}
+                  </span>
+                  <button
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      speakCard(item);
+                    }}
+                    className="text-slate-500 hover:text-amber-300 transition-colors p-1"
+                  >
+                    <Volume2 className="w-4 h-4" />
+                  </button>
+                </div>
 
-                    {v22 ? (
-                      <div className="space-y-2 mb-2">
-                        <div className="p-2 rounded-xl bg-slate-900/70 border border-white/5">
-                          <div className="flex items-baseline justify-between gap-2">
-                            <span className="text-sm font-black text-white">{v22.v1}</span>
-                            <span className="text-[11px] text-amber-300 font-semibold">{v22.v1Uz}</span>
-                          </div>
-                        </div>
-                        <div className="p-2 rounded-xl bg-amber-400/5 border border-amber-400/15">
-                          <div className="flex items-baseline justify-between gap-2">
-                            <span className="text-sm font-bold text-amber-200">{v22.v2}</span>
-                            <span className="text-[11px] text-slate-300">{v22.v2Uz}</span>
-                          </div>
-                        </div>
-                        <div className="p-2 rounded-xl bg-emerald-500/5 border border-emerald-500/15">
-                          <div className="flex items-baseline justify-between gap-2">
-                            <span className="text-sm font-bold text-emerald-300">{v22.v3}</span>
-                            <span className="text-[11px] text-slate-300">{v22.v3Uz}</span>
-                          </div>
-                        </div>
-                      </div>
-                    ) : cardOrientation === 'uz_to_en' ? (
-                      <div>
-                        <span className="text-[10px] text-amber-400 font-bold uppercase tracking-wider block mb-0.5">
-                          🇺🇿 O'zbekcha:
-                        </span>
-                        <h4 className="text-xl font-black text-amber-300 mb-2">{item.translation}</h4>
-                        <span className="text-[10px] text-slate-400 font-bold uppercase tracking-wider block mb-0.5">
-                          🇬🇧 Inglizcha:
-                        </span>
-                        <p className="text-base font-bold text-white mb-2">{item.word}</p>
-                        {item.definition && (
-                          <p className="text-xs text-slate-400 line-clamp-2 italic">
-                            "{item.definition}"
-                          </p>
-                        )}
-                      </div>
-                    ) : (
-                      <div>
-                        <h4 className="text-lg font-bold text-white mb-1">{item.word}</h4>
-                        <p className="text-sm font-semibold text-amber-300/90 mb-2">
-                          {item.translation}
-                        </p>
-                        {item.definition && (
-                          <p className="text-xs text-slate-400 line-clamp-2 italic">
-                            "{item.definition}"
-                          </p>
-                        )}
-                      </div>
+                {item.verbForm ? (
+                  <div className={`p-3 rounded-xl border mb-2 ${VERB_FORM_META[item.verbForm].boxClass}`}>
+                    <h4 className={`text-xl font-black mb-1 ${VERB_FORM_META[item.verbForm].textClass}`}>
+                      {item.word}
+                    </h4>
+                    <p className="text-sm font-semibold text-amber-300">{item.translation}</p>
+                  </div>
+                ) : cardOrientation === 'uz_to_en' ? (
+                  <div>
+                    <span className="text-[10px] text-amber-400 font-bold uppercase tracking-wider block mb-0.5">
+                      🇺🇿 O'zbekcha:
+                    </span>
+                    <h4 className="text-xl font-black text-amber-300 mb-2">{item.translation}</h4>
+                    <span className="text-[10px] text-slate-400 font-bold uppercase tracking-wider block mb-0.5">
+                      🇬🇧 Inglizcha:
+                    </span>
+                    <p className="text-base font-bold text-white mb-2">{item.word}</p>
+                    {item.definition && (
+                      <p className="text-xs text-slate-400 line-clamp-2 italic">
+                        "{item.definition}"
+                      </p>
                     )}
                   </div>
-                );
-              })()}
+                ) : (
+                  <div>
+                    <h4 className="text-lg font-bold text-white mb-1">{item.word}</h4>
+                    <p className="text-sm font-semibold text-amber-300/90 mb-2">
+                      {item.translation}
+                    </p>
+                    {item.definition && (
+                      <p className="text-xs text-slate-400 line-clamp-2 italic">
+                        "{item.definition}"
+                      </p>
+                    )}
+                  </div>
+                )}
+              </div>
 
               <div className="mt-4 pt-3 border-t border-white/5 flex items-center justify-between text-[11px] text-slate-500">
                 <span className="truncate mr-2">{item.pronunciation || '/.../'}</span>
