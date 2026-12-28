@@ -2,6 +2,10 @@ import { VocabularyWord, UserStats, PracticeSessionRecord, RatingLevel } from '.
 import { IrregularVerb } from '../types/irregularVerbs';
 import { INITIAL_IRREGULAR_VERBS } from '../data/irregularVerbsData';
 import { USER_VERB_LIST_63 } from '../data/userVerbList22';
+import { PRE_INT_UNIT1_WORDS, UnitVocabItem } from '../data/preIntUnit1';
+import { PRE_INT_UNIT2_WORDS } from '../data/preIntUnit2';
+import { PRE_INT_UNIT3_WORDS } from '../data/preIntUnit3';
+import { PRE_INT_UNIT4_WORDS } from '../data/preIntUnit4';
 import { GrammarProgressRecord } from '../types/grammar';
 import { SpeakingResult } from '../types/speaking';
 import { VideoProgressState } from '../types/speakingVideos';
@@ -501,6 +505,24 @@ export const Storage = {
       : 'vocabai_verb_pack_63_v3_split189';
   },
 
+  getUnit1FlagKey(): string {
+    return currentUserId
+      ? `vocabai_${currentUserId}_pre_int_unit1_v1`
+      : 'vocabai_pre_int_unit1_v1';
+  },
+
+  getUnit2FlagKey(): string {
+    return currentUserId
+      ? `vocabai_${currentUserId}_pre_int_unit2_v1`
+      : 'vocabai_pre_int_unit2_v1';
+  },
+
+  getUnitPackFlagKey(unitNum: 3 | 4): string {
+    return currentUserId
+      ? `vocabai_${currentUserId}_pre_int_unit${unitNum}_v1`
+      : `vocabai_pre_int_unit${unitNum}_v1`;
+  },
+
   async syncUserVocabulary(userId: string): Promise<void> {
     try {
       const remoteWords = await DatabaseService.fetchUserVocabulary(userId);
@@ -580,7 +602,91 @@ export const Storage = {
           }
         }
 
-        const finalMerged = [...separateToPrepend, ...cleanedMerged];
+        // Keep Pre-Intermediate Unit 1 (93 English-Uzbek entries, no Russian) intact after remote sync
+        const unit1ToPrepend: VocabularyWord[] = [];
+        for (const item of PRE_INT_UNIT1_WORDS) {
+          const cardId = `unit1_${item.num}`;
+          if (byId.has(cardId)) continue;
+          const unitCard: VocabularyWord = {
+            id: cardId,
+            word: item.en,
+            translation: item.uz,
+            definition: 'Pre-Intermediate • Unit 1',
+            example: '',
+            pronunciation: '',
+            partOfSpeech: 'Unit 1',
+            status: 'learning',
+            isFavorite: false,
+            reviewCount: 0,
+            correctCount: 0,
+            incorrectCount: 0,
+            intervalDays: 1,
+            isArchived: false,
+            createdAt: nowIso,
+          };
+          unit1ToPrepend.push(unitCard);
+          byId.set(cardId, unitCard);
+        }
+
+        // Keep Pre-Intermediate Unit 2 (71 English-Uzbek entries, no Russian) intact after remote sync
+        const unit2ToPrepend: VocabularyWord[] = [];
+        for (const item of PRE_INT_UNIT2_WORDS) {
+          const cardId = `unit2_${item.num}`;
+          if (byId.has(cardId)) continue;
+          const unitCard: VocabularyWord = {
+            id: cardId,
+            word: item.en,
+            translation: item.uz,
+            definition: 'Pre-Intermediate • Unit 2',
+            example: '',
+            pronunciation: '',
+            partOfSpeech: 'Unit 2',
+            status: 'learning',
+            isFavorite: false,
+            reviewCount: 0,
+            correctCount: 0,
+            incorrectCount: 0,
+            intervalDays: 1,
+            isArchived: false,
+            createdAt: nowIso,
+          };
+          unit2ToPrepend.push(unitCard);
+          byId.set(cardId, unitCard);
+        }
+
+        // Keep Pre-Intermediate Units 3 & 4 (English-Uzbek only, no Russian) intact after remote sync
+        const extraUnitsToPrepend: VocabularyWord[] = [];
+        const unitConfigs: Array<{ prefix: string; label: string; items: UnitVocabItem[] }> = [
+          { prefix: 'unit4', label: 'Unit 4', items: PRE_INT_UNIT4_WORDS },
+          { prefix: 'unit3', label: 'Unit 3', items: PRE_INT_UNIT3_WORDS },
+        ];
+        for (const cfg of unitConfigs) {
+          for (const item of cfg.items) {
+            const cardId = `${cfg.prefix}_${item.num}`;
+            if (byId.has(cardId)) continue;
+            const unitCard: VocabularyWord = {
+              id: cardId,
+              word: item.en,
+              translation: item.uz,
+              definition: `Pre-Intermediate • ${cfg.label}`,
+              example: '',
+              pronunciation: '',
+              partOfSpeech: cfg.label,
+              status: 'learning',
+              isFavorite: false,
+              reviewCount: 0,
+              correctCount: 0,
+              incorrectCount: 0,
+              intervalDays: 1,
+              isArchived: false,
+              createdAt: nowIso,
+            };
+            extraUnitsToPrepend.push(unitCard);
+            byId.set(cardId, unitCard);
+          }
+        }
+
+        const finalMerged = [...extraUnitsToPrepend, ...unit2ToPrepend, ...unit1ToPrepend, ...separateToPrepend, ...cleanedMerged];
         localStorage.setItem(key, JSON.stringify(finalMerged));
         window.dispatchEvent(new Event('vocabai_words_updated'));
       } else if (remoteWords && remoteWords.length === 0) {
@@ -693,6 +799,174 @@ export const Storage = {
           localStorage.setItem(key, JSON.stringify(list));
           if (currentUserId && toPrepend.length > 0) {
             DatabaseService.seedWords(currentUserId, toPrepend);
+          }
+        }
+      }
+
+      // One-time import: Pre-Intermediate Unit 1 (93 English & Uzbek words, no Russian)
+      const unit1FlagKey = this.getUnit1FlagKey();
+      if (localStorage.getItem(unit1FlagKey) !== 'done') {
+        const now = new Date().toISOString();
+        const byId = new Map<string, VocabularyWord>(list.map((w) => [w.id, w]));
+        const unit1ToPrepend: VocabularyWord[] = [];
+        let changed = false;
+
+        for (const item of PRE_INT_UNIT1_WORDS) {
+          const cardId = `unit1_${item.num}`;
+          const existing = byId.get(cardId);
+          if (existing) {
+            if (existing.isArchived) {
+              existing.isArchived = false;
+              existing.archivedAt = undefined;
+              changed = true;
+            }
+          } else {
+            const createdWord: VocabularyWord = {
+              id: cardId,
+              word: item.en,
+              translation: item.uz,
+              definition: 'Pre-Intermediate • Unit 1',
+              example: '',
+              pronunciation: '',
+              partOfSpeech: 'Unit 1',
+              status: 'learning',
+              isFavorite: false,
+              reviewCount: 0,
+              correctCount: 0,
+              incorrectCount: 0,
+              intervalDays: 1,
+              isArchived: false,
+              createdAt: now,
+            };
+            unit1ToPrepend.push(createdWord);
+            byId.set(cardId, createdWord);
+            changed = true;
+          }
+        }
+
+        if (unit1ToPrepend.length > 0) {
+          list = [...unit1ToPrepend, ...list];
+        }
+
+        localStorage.setItem(unit1FlagKey, 'done');
+        if (changed) {
+          localStorage.setItem(key, JSON.stringify(list));
+          if (currentUserId && unit1ToPrepend.length > 0) {
+            DatabaseService.seedWords(currentUserId, unit1ToPrepend);
+          }
+        }
+      }
+
+      // One-time import: Pre-Intermediate Unit 2 (71 English & Uzbek words, no Russian)
+      const unit2FlagKey = this.getUnit2FlagKey();
+      if (localStorage.getItem(unit2FlagKey) !== 'done') {
+        const now = new Date().toISOString();
+        const byId = new Map<string, VocabularyWord>(list.map((w) => [w.id, w]));
+        const unit2ToPrepend: VocabularyWord[] = [];
+        let changed = false;
+
+        for (const item of PRE_INT_UNIT2_WORDS) {
+          const cardId = `unit2_${item.num}`;
+          const existing = byId.get(cardId);
+          if (existing) {
+            if (existing.isArchived) {
+              existing.isArchived = false;
+              existing.archivedAt = undefined;
+              changed = true;
+            }
+          } else {
+            const createdWord: VocabularyWord = {
+              id: cardId,
+              word: item.en,
+              translation: item.uz,
+              definition: 'Pre-Intermediate • Unit 2',
+              example: '',
+              pronunciation: '',
+              partOfSpeech: 'Unit 2',
+              status: 'learning',
+              isFavorite: false,
+              reviewCount: 0,
+              correctCount: 0,
+              incorrectCount: 0,
+              intervalDays: 1,
+              isArchived: false,
+              createdAt: now,
+            };
+            unit2ToPrepend.push(createdWord);
+            byId.set(cardId, createdWord);
+            changed = true;
+          }
+        }
+
+        if (unit2ToPrepend.length > 0) {
+          list = [...unit2ToPrepend, ...list];
+        }
+
+        localStorage.setItem(unit2FlagKey, 'done');
+        if (changed) {
+          localStorage.setItem(key, JSON.stringify(list));
+          if (currentUserId && unit2ToPrepend.length > 0) {
+            DatabaseService.seedWords(currentUserId, unit2ToPrepend);
+          }
+        }
+      }
+
+      // One-time imports: Pre-Intermediate Unit 3 (73) and Unit 4 (74) — English & Uzbek only, no Russian
+      const newUnitConfigs: Array<{ unitNum: 3 | 4; prefix: string; label: string; items: UnitVocabItem[] }> = [
+        { unitNum: 3, prefix: 'unit3', label: 'Unit 3', items: PRE_INT_UNIT3_WORDS },
+        { unitNum: 4, prefix: 'unit4', label: 'Unit 4', items: PRE_INT_UNIT4_WORDS },
+      ];
+      for (const cfg of newUnitConfigs) {
+        const uFlagKey = this.getUnitPackFlagKey(cfg.unitNum);
+        if (localStorage.getItem(uFlagKey) !== 'done') {
+          const now = new Date().toISOString();
+          const byId = new Map<string, VocabularyWord>(list.map((w) => [w.id, w]));
+          const toPrepend: VocabularyWord[] = [];
+          let changed = false;
+
+          for (const item of cfg.items) {
+            const cardId = `${cfg.prefix}_${item.num}`;
+            const existing = byId.get(cardId);
+            if (existing) {
+              if (existing.isArchived) {
+                existing.isArchived = false;
+                existing.archivedAt = undefined;
+                changed = true;
+              }
+            } else {
+              const createdWord: VocabularyWord = {
+                id: cardId,
+                word: item.en,
+                translation: item.uz,
+                definition: `Pre-Intermediate • ${cfg.label}`,
+                example: '',
+                pronunciation: '',
+                partOfSpeech: cfg.label,
+                status: 'learning',
+                isFavorite: false,
+                reviewCount: 0,
+                correctCount: 0,
+                incorrectCount: 0,
+                intervalDays: 1,
+                isArchived: false,
+                createdAt: now,
+              };
+              toPrepend.push(createdWord);
+              byId.set(cardId, createdWord);
+              changed = true;
+            }
+          }
+
+          if (toPrepend.length > 0) {
+            list = [...toPrepend, ...list];
+          }
+
+          localStorage.setItem(uFlagKey, 'done');
+          if (changed) {
+            localStorage.setItem(key, JSON.stringify(list));
+            if (currentUserId && toPrepend.length > 0) {
+              DatabaseService.seedWords(currentUserId, toPrepend);
+            }
           }
         }
       }

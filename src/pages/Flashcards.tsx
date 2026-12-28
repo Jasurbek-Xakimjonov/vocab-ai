@@ -21,6 +21,10 @@ import { Storage } from '../utils/storage';
 import { useToast } from '../components/Toast';
 import { NavTab } from '../components/Sidebar';
 import { USER_VERB_LIST_63, VerbList22Item } from '../data/userVerbList22';
+import { PRE_INT_UNIT1_WORDS, UnitVocabItem } from '../data/preIntUnit1';
+import { PRE_INT_UNIT2_WORDS } from '../data/preIntUnit2';
+import { PRE_INT_UNIT3_WORDS } from '../data/preIntUnit3';
+import { PRE_INT_UNIT4_WORDS } from '../data/preIntUnit4';
 
 interface FlashcardsProps {
   words: VocabularyWord[];
@@ -105,7 +109,7 @@ export const Flashcards: React.FC<FlashcardsProps> = ({
   const toast = useToast();
 
   // Active filter for deck
-  const [filterMode, setFilterMode] = useState<'all' | 'verbs22' | 'learning' | 'difficult' | 'favorites'>('verbs22');
+  const [filterMode, setFilterMode] = useState<'unit4' | 'unit3' | 'unit2' | 'unit1' | 'all' | 'verbs22' | 'learning' | 'difficult' | 'favorites'>('unit3');
   const [verb22Mode, setVerb22Mode] = useState<Verb22Mode>('mixed');
   const [verbBatch, setVerbBatch] = useState<VerbBatch>('all');
   const [viewMode, setViewMode] = useState<'single' | 'grid'>('single');
@@ -187,6 +191,48 @@ export const Flashcards: React.FC<FlashcardsProps> = ({
     return buildMixedVerbDeck(verb22AllCards);
   }, [verb22AllCards, verb22Mode]);
 
+  const buildUnitDeck = useCallback(
+    (prefix: string, label: string, items: UnitVocabItem[]): FlashcardItem[] => {
+      const byId = new Map<string, VocabularyWord>(words.map((w) => [w.id, w]));
+      return items.map((item) => {
+        const cardId = `${prefix}_${item.num}`;
+        const existing = byId.get(cardId);
+        if (existing) {
+          return {
+            ...existing,
+            word: item.en,
+            translation: item.uz,
+            partOfSpeech: label,
+            definition: `Pre-Intermediate • ${label}`,
+          };
+        }
+        return {
+          id: cardId,
+          word: item.en,
+          translation: item.uz,
+          definition: `Pre-Intermediate • ${label}`,
+          example: '',
+          pronunciation: '',
+          partOfSpeech: label,
+          status: 'learning',
+          isFavorite: false,
+          reviewCount: 0,
+          correctCount: 0,
+          incorrectCount: 0,
+          intervalDays: 1,
+          createdAt: new Date().toISOString(),
+        };
+      });
+    },
+    [words]
+  );
+
+  // Pre-Intermediate Unit decks (English ↔ O'zbek only, no Russian)
+  const unit1Deck = useMemo<FlashcardItem[]>(() => buildUnitDeck('unit1', 'Unit 1', PRE_INT_UNIT1_WORDS), [buildUnitDeck]);
+  const unit2Deck = useMemo<FlashcardItem[]>(() => buildUnitDeck('unit2', 'Unit 2', PRE_INT_UNIT2_WORDS), [buildUnitDeck]);
+  const unit3Deck = useMemo<FlashcardItem[]>(() => buildUnitDeck('unit3', 'Unit 3', PRE_INT_UNIT3_WORDS), [buildUnitDeck]);
+  const unit4Deck = useMemo<FlashcardItem[]>(() => buildUnitDeck('unit4', 'Unit 4', PRE_INT_UNIT4_WORDS), [buildUnitDeck]);
+
   // Deck state
   const [deck, setDeck] = useState<FlashcardItem[]>([]);
   const [currentIndex, setCurrentIndex] = useState(0);
@@ -210,12 +256,17 @@ export const Flashcards: React.FC<FlashcardsProps> = ({
     [verb22Mode, verbBatch]
   );
 
+  const isDedicatedDeckMode = (mode: typeof filterMode) =>
+    mode === 'verbs22' || mode === 'unit1' || mode === 'unit2' || mode === 'unit3' || mode === 'unit4';
+
   // Helper to get filtered word list based on filterMode
   const getFilteredWords = useCallback(
     (pool: VocabularyWord[], mode: typeof filterMode): FlashcardItem[] => {
-      if (mode === 'verbs22') {
-        return [...verb22Deck];
-      }
+      if (mode === 'unit4') return [...unit4Deck];
+      if (mode === 'unit3') return [...unit3Deck];
+      if (mode === 'unit2') return [...unit2Deck];
+      if (mode === 'unit1') return [...unit1Deck];
+      if (mode === 'verbs22') return [...verb22Deck];
       let filtered = [...pool];
       if (mode === 'learning') {
         filtered = filtered.filter((w) => w.status === 'learning');
@@ -226,7 +277,7 @@ export const Flashcards: React.FC<FlashcardsProps> = ({
       }
       return filtered;
     },
-    [verb22Deck]
+    [verb22Deck, unit1Deck, unit2Deck, unit3Deck, unit4Deck]
   );
 
   // Initialize or re-filter deck only when filter, sub-mode, batch, or word pool membership changes
@@ -235,7 +286,7 @@ export const Flashcards: React.FC<FlashcardsProps> = ({
     const subModeChanged =
       filterMode === 'verbs22' &&
       (prevVerb22ModeRef.current !== verb22Mode || prevVerbBatchRef.current !== verbBatch);
-    const poolChanged = filterMode !== 'verbs22' && prevSourceIdsKeyRef.current !== sourceIdsKey;
+    const poolChanged = !isDedicatedDeckMode(filterMode) && prevSourceIdsKeyRef.current !== sourceIdsKey;
     prevFilterModeRef.current = filterMode;
     prevVerb22ModeRef.current = verb22Mode;
     prevVerbBatchRef.current = verbBatch;
@@ -266,12 +317,23 @@ export const Flashcards: React.FC<FlashcardsProps> = ({
       // update word data in place without resetting currentIndex or restarting deck
       setDeck((prevDeck) => {
         if (prevDeck.length === 0) return filtered;
-        const lookupPool: FlashcardItem[] = filterMode === 'verbs22' ? verb22Deck : sourceWords;
+        const lookupPool: FlashcardItem[] =
+          filterMode === 'verbs22'
+            ? verb22Deck
+            : filterMode === 'unit1'
+            ? unit1Deck
+            : filterMode === 'unit2'
+            ? unit2Deck
+            : filterMode === 'unit3'
+            ? unit3Deck
+            : filterMode === 'unit4'
+            ? unit4Deck
+            : sourceWords;
         const wordMap = new Map(lookupPool.map((w) => [w.id, w]));
         return prevDeck.map((item) => wordMap.get(item.id) || item);
       });
     }
-  }, [sourceWords, sourceIdsKey, filterMode, verb22Mode, verbBatch, verb22Deck, getFilteredWords, getIndexStorageKey]);
+  }, [sourceWords, sourceIdsKey, filterMode, verb22Mode, verbBatch, verb22Deck, unit1Deck, unit2Deck, unit3Deck, unit4Deck, getFilteredWords, getIndexStorageKey]);
 
   const currentCard = deck[currentIndex];
 
@@ -460,7 +522,7 @@ export const Flashcards: React.FC<FlashcardsProps> = ({
     } catch (e) {}
   };
 
-  if (filterMode !== 'verbs22' && sourceWords.length === 0 && archivedCount > 0) {
+  if (!isDedicatedDeckMode(filterMode) && sourceWords.length === 0 && archivedCount > 0) {
     return (
       <div className="max-w-2xl mx-auto text-center py-16 space-y-6">
         <div className="w-20 h-20 rounded-3xl bg-amber-400/10 border border-amber-400/20 text-amber-300 flex items-center justify-center mx-auto shadow-2xl">
@@ -498,7 +560,7 @@ export const Flashcards: React.FC<FlashcardsProps> = ({
     );
   }
 
-  if (filterMode !== 'verbs22' && words.length === 0) {
+  if (!isDedicatedDeckMode(filterMode) && words.length === 0) {
     return (
       <div className="max-w-2xl mx-auto text-center py-16 space-y-6">
         <div className="w-20 h-20 rounded-3xl bg-amber-400/10 border border-amber-400/20 text-amber-300 flex items-center justify-center mx-auto shadow-2xl">
@@ -539,6 +601,10 @@ export const Flashcards: React.FC<FlashcardsProps> = ({
         {/* Filter Tabs */}
         <div className="flex items-center gap-1.5 p-1 rounded-2xl bg-slate-900 border border-white/5 overflow-x-auto">
           {[
+            { id: 'unit3', label: 'Unit 3 (73)' },
+            { id: 'unit4', label: 'Unit 4 (74)' },
+            { id: 'unit2', label: 'Unit 2 (71)' },
+            { id: 'unit1', label: 'Unit 1 (93)' },
             { id: 'verbs22', label: "Fe'llar (189)" },
             { id: 'all', label: 'Barchasi' },
             { id: 'learning', label: "O'rganilmoqda" },
