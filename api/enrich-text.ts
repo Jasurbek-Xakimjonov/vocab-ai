@@ -13,10 +13,15 @@ export default async function handler(req: any, res: any) {
   }
 
   try {
-    const apiKey = process.env.GEMINI_API_KEY;
+    const apiKey = (
+      process.env.GEMINI_API_KEY ||
+      process.env.GOOGLE_API_KEY ||
+      process.env.GEMINI_KEY ||
+      ''
+    ).trim();
     if (!apiKey) {
       return res.status(500).json({
-        error: 'Serverda GEMINI_API_KEY sozlanmagan. Iltimos environment variables bo\'limiga qo\'shing.',
+        error: "Serverda GEMINI_API_KEY (yoki GOOGLE_API_KEY) sozlanmagan. Iltimos environment variables bo'limiga qo'shing va Redeploy qiling.",
       });
     }
 

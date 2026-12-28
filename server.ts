@@ -255,8 +255,17 @@ const PORT = process.env.PORT || 3000;
 app.use(express.json({ limit: '25mb' }));
 
 // Server-side Gemini Client
+function getGeminiApiKey(): string {
+  return (
+    process.env.GEMINI_API_KEY ||
+    process.env.GOOGLE_API_KEY ||
+    process.env.GEMINI_KEY ||
+    ''
+  ).trim();
+}
+
 function getGeminiClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY;
+  const apiKey = getGeminiApiKey();
   if (!apiKey) {
     throw new Error('GEMINI_API_KEY is not configured in environment variables.');
   }
@@ -311,7 +320,7 @@ async function generateContentWithFallback(ai: GoogleGenAI, payload: any) {
 app.get('/api/health', (req, res) => {
   res.json({
     status: 'ok',
-    hasApiKey: Boolean(process.env.GEMINI_API_KEY),
+    hasApiKey: Boolean(getGeminiApiKey()),
   });
 });
 

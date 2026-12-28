@@ -1,6 +1,7 @@
 import { VocabularyWord, UserStats, PracticeSessionRecord, RatingLevel } from '../types/vocabulary';
 import { IrregularVerb } from '../types/irregularVerbs';
 import { INITIAL_IRREGULAR_VERBS } from '../data/irregularVerbsData';
+import { USER_VERB_LIST_22 } from '../data/userVerbList22';
 import { GrammarProgressRecord } from '../types/grammar';
 import { SpeakingResult } from '../types/speaking';
 import { VideoProgressState } from '../types/speakingVideos';
@@ -494,6 +495,12 @@ export const Storage = {
       : 'vocabai_archive_prompt_date_v1';
   },
 
+  getVerbPack22FlagKey(): string {
+    return currentUserId
+      ? `vocabai_${currentUserId}_verb_pack_22_v1`
+      : 'vocabai_verb_pack_22_v1';
+  },
+
   async syncUserVocabulary(userId: string): Promise<void> {
     try {
       const remoteWords = await DatabaseService.fetchUserVocabulary(userId);
@@ -549,23 +556,89 @@ export const Storage = {
   },
 
   getWords(): VocabularyWord[] {
+    let list: VocabularyWord[] = INITIAL_VOCABULARY;
     try {
       const key = this.getWordsKey();
       const raw = localStorage.getItem(key);
       if (!raw) {
-        // Seed initial vocabulary for active session
-        localStorage.setItem(key, JSON.stringify(INITIAL_VOCABULARY));
+        list = [...INITIAL_VOCABULARY];
+        localStorage.setItem(key, JSON.stringify(list));
         if (currentUserId) {
-          DatabaseService.seedWords(currentUserId, INITIAL_VOCABULARY);
+          DatabaseService.seedWords(currentUserId, list);
         }
-        return INITIAL_VOCABULARY;
+      } else {
+        const parsed = JSON.parse(raw);
+        if (!Array.isArray(parsed) || parsed.length === 0) {
+          list = [...INITIAL_VOCABULARY];
+          localStorage.setItem(key, JSON.stringify(list));
+        } else {
+          list = parsed;
+        }
       }
-      const parsed = JSON.parse(raw);
-      if (!Array.isArray(parsed) || parsed.length === 0) {
-        localStorage.setItem(key, JSON.stringify(INITIAL_VOCABULARY));
-        return INITIAL_VOCABULARY;
+
+      // One-time auto-import of the user's requested 22 irregular verbs (V1/V2/V3)
+      const flagKey = this.getVerbPack22FlagKey();
+      if (localStorage.getItem(flagKey) !== 'done') {
+        const now = new Date().toISOString();
+        const byWord = new Map<string, VocabularyWord>(
+          list.map((w) => [w.word.toLowerCase().trim(), w])
+        );
+        let changed = false;
+        const toSync: VocabularyWord[] = [];
+
+        for (const item of USER_VERB_LIST_22) {
+          const lower = item.v1.toLowerCase();
+          const defText = `V1: ${item.v1} (${item.v1Uz}) • V2: ${item.v2} (${item.v2Uz}) • V3: ${item.v3} (${item.v3Uz})`;
+          const existing = byWord.get(lower);
+
+          if (existing) {
+            if (!existing.definition?.includes('V2:') || existing.isArchived) {
+              existing.translation = item.v1Uz;
+              existing.definition = defText;
+              existing.example = item.example;
+              existing.pronunciation = item.pronunciation;
+              existing.partOfSpeech = 'irregular verb';
+              existing.isArchived = false;
+              existing.archivedAt = undefined;
+              existing.createdAt = now;
+              changed = true;
+              toSync.push(existing);
+            }
+          } else {
+            const createdWord: VocabularyWord = {
+              id: `verb22_${item.num}_${item.v1}`,
+              word: item.v1,
+              translation: item.v1Uz,
+              definition: defText,
+              example: item.example,
+              pronunciation: item.pronunciation,
+              partOfSpeech: 'irregular verb',
+              status: 'learning',
+              isFavorite: false,
+              reviewCount: 0,
+              correctCount: 0,
+              incorrectCount: 0,
+              intervalDays: 1,
+              isArchived: false,
+              createdAt: now,
+            };
+            list.unshift(createdWord);
+            byWord.set(lower, createdWord);
+            changed = true;
+            toSync.push(createdWord);
+          }
+        }
+
+        localStorage.setItem(flagKey, 'done');
+        if (changed) {
+          localStorage.setItem(key, JSON.stringify(list));
+          if (currentUserId && toSync.length > 0) {
+            DatabaseService.seedWords(currentUserId, toSync);
+          }
+        }
       }
-      return parsed;
+
+      return list;
     } catch (e) {
       console.error('Failed reading words from localStorage:', e);
       return INITIAL_VOCABULARY;
@@ -1047,6 +1120,19 @@ export const Storage = {
       if (!Array.isArray(parsed) || parsed.length === 0) {
         localStorage.setItem(this.getIrregularKey(), JSON.stringify(INITIAL_IRREGULAR_VERBS));
         return INITIAL_IRREGULAR_VERBS;
+      }
+      // Merge any newly added default verbs (e.g. iv-fight) without losing user progress
+      const existingIds = new Set(parsed.map((v: IrregularVerb) => v.id));
+      const existingV1s = new Set(parsed.map((v: IrregularVerb) => v.v1.toLowerCase()));
+      let merged = false;
+      for (const defVerb of INITIAL_IRREGULAR_VERBS) {
+        if (!existingIds.has(defVerb.id) && !existingV1s.has(defVerb.v1.toLowerCase())) {
+          parsed.push(defVerb);
+          merged = true;
+        }
+      }
+      if (merged) {
+        localStorage.setItem(this.getIrregularKey(), JSON.stringify(parsed));
       }
       return parsed;
     } catch (e) {

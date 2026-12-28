@@ -25,6 +25,7 @@ import {
   PAST_SIMPLE_SENTENCE_TEMPLATES,
   PAST_SIMPLE_NEGATIVE_QUESTIONS,
 } from '../utils/pastSimpleExercises';
+import { USER_VERB_LIST_22, USER_VERB_LIST_22_V1_SET } from '../data/userVerbList22';
 
 interface IrregularVerbsProps {
   onNavigate: (tab: NavTab) => void;
@@ -59,8 +60,15 @@ export const IrregularVerbs: React.FC<IrregularVerbsProps> = ({
   const [verbs, setVerbs] = useState<IrregularVerb[]>(() => Storage.getIrregularVerbs());
   const [searchQuery, setSearchQuery] = useState('');
   const [filterLetter, setFilterLetter] = useState<string>('all');
-  const [statusFilter, setStatusFilter] = useState<'all' | 'learning' | 'learned' | 'difficult' | 'favorites'>('all');
+  const [statusFilter, setStatusFilter] = useState<
+    'all' | 'pack22' | 'learning' | 'learned' | 'difficult' | 'favorites'
+  >('all');
   const [selectedVerb, setSelectedVerb] = useState<IrregularVerb | null>(null);
+
+  const verb22UzMap = useMemo(
+    () => new Map(USER_VERB_LIST_22.map((item) => [item.v1.toLowerCase(), item])),
+    []
+  );
 
   // Practice state
   const [isPracticing, setIsPracticing] = useState(false);
@@ -118,7 +126,9 @@ export const IrregularVerbs: React.FC<IrregularVerbsProps> = ({
       result = result.filter((v) => v.v1.charAt(0).toUpperCase() === filterLetter);
     }
 
-    if (statusFilter === 'learning') {
+    if (statusFilter === 'pack22') {
+      result = result.filter((v) => USER_VERB_LIST_22_V1_SET.has(v.v1.toLowerCase()));
+    } else if (statusFilter === 'learning') {
       result = result.filter((v) => v.status === 'learning');
     } else if (statusFilter === 'learned') {
       result = result.filter((v) => v.status === 'learned');
@@ -164,7 +174,13 @@ export const IrregularVerbs: React.FC<IrregularVerbsProps> = ({
     targetVerb?: IrregularVerb,
     customCount?: number
   ) => {
-    const pool = targetVerb ? [targetVerb, ...verbs.filter((v) => v.id !== targetVerb.id)] : [...verbs];
+    const activeSource =
+      statusFilter === 'pack22'
+        ? verbs.filter((v) => USER_VERB_LIST_22_V1_SET.has(v.v1.toLowerCase()))
+        : verbs;
+    const pool = targetVerb
+      ? [targetVerb, ...verbs.filter((v) => v.id !== targetVerb.id)]
+      : [...activeSource];
     if (pool.length < 4) {
       toast.error("Mashq uchun kamida 4 ta fe'l kerak.");
       return;
@@ -699,6 +715,7 @@ export const IrregularVerbs: React.FC<IrregularVerbsProps> = ({
               <div className="flex items-center gap-1.5 p-1 rounded-2xl bg-slate-900 border border-white/5 overflow-x-auto w-full sm:w-auto">
                 {[
                   { id: 'all', label: 'Barchasi' },
+                  { id: 'pack22', label: "22 ta fe'l" },
                   { id: 'learning', label: "O'rganilmoqda" },
                   { id: 'learned', label: 'Yodlangan' },
                   { id: 'difficult', label: 'Qiyin' },
@@ -795,17 +812,27 @@ export const IrregularVerbs: React.FC<IrregularVerbsProps> = ({
 
                         {/* V2 */}
                         <td className="py-3.5 px-5 text-amber-200/90 font-medium">
-                          {verb.v2}
+                          <div>{verb.v2}</div>
+                          {verb22UzMap.get(verb.v1.toLowerCase())?.v2Uz && (
+                            <div className="text-[11px] text-slate-400 font-normal">
+                              {verb22UzMap.get(verb.v1.toLowerCase())?.v2Uz}
+                            </div>
+                          )}
                         </td>
 
                         {/* V3 */}
                         <td className="py-3.5 px-5 text-emerald-300/90 font-medium">
-                          {verb.v3}
+                          <div>{verb.v3}</div>
+                          {verb22UzMap.get(verb.v1.toLowerCase())?.v3Uz && (
+                            <div className="text-[11px] text-slate-400 font-normal">
+                              {verb22UzMap.get(verb.v1.toLowerCase())?.v3Uz}
+                            </div>
+                          )}
                         </td>
 
                         {/* Translation */}
                         <td className="py-3.5 px-5 text-slate-300">
-                          {verb.translation}
+                          {verb22UzMap.get(verb.v1.toLowerCase())?.v1Uz || verb.translation}
                         </td>
 
                         {/* Status */}
@@ -928,6 +955,11 @@ export const IrregularVerbs: React.FC<IrregularVerbsProps> = ({
                 <span className="text-base sm:text-lg font-black text-white">
                   {selectedVerb.v1}
                 </span>
+                {verb22UzMap.get(selectedVerb.v1.toLowerCase())?.v1Uz && (
+                  <span className="block text-[11px] text-slate-400 mt-0.5">
+                    {verb22UzMap.get(selectedVerb.v1.toLowerCase())?.v1Uz}
+                  </span>
+                )}
               </div>
 
               <div>
@@ -937,6 +969,11 @@ export const IrregularVerbs: React.FC<IrregularVerbsProps> = ({
                 <span className="text-base sm:text-lg font-black text-amber-300">
                   {selectedVerb.v2}
                 </span>
+                {verb22UzMap.get(selectedVerb.v1.toLowerCase())?.v2Uz && (
+                  <span className="block text-[11px] text-slate-400 mt-0.5">
+                    {verb22UzMap.get(selectedVerb.v1.toLowerCase())?.v2Uz}
+                  </span>
+                )}
               </div>
 
               <div>
@@ -946,6 +983,11 @@ export const IrregularVerbs: React.FC<IrregularVerbsProps> = ({
                 <span className="text-base sm:text-lg font-black text-emerald-400">
                   {selectedVerb.v3}
                 </span>
+                {verb22UzMap.get(selectedVerb.v1.toLowerCase())?.v3Uz && (
+                  <span className="block text-[11px] text-slate-400 mt-0.5">
+                    {verb22UzMap.get(selectedVerb.v1.toLowerCase())?.v3Uz}
+                  </span>
+                )}
               </div>
             </div>
 
