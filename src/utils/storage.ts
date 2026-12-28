@@ -537,6 +537,46 @@ export const Storage = {
           return w;
         });
 
+        // Keep the user's 22-verb V1/V2/V3 flashcard entries intact even after remote sync
+        const byLower = new Map<string, VocabularyWord>(
+          merged.map((w) => [w.word.toLowerCase().trim(), w])
+        );
+        const nowIso = new Date().toISOString();
+        for (const item of USER_VERB_LIST_22) {
+          const lower = item.v1.toLowerCase();
+          const defText = `V1: ${item.v1} (${item.v1Uz}) • V2: ${item.v2} (${item.v2Uz}) • V3: ${item.v3} (${item.v3Uz})`;
+          const match = byLower.get(lower);
+          if (match) {
+            if (!match.definition?.includes('V2:')) {
+              match.translation = item.v1Uz;
+              match.definition = defText;
+              match.example = item.example;
+              match.pronunciation = item.pronunciation;
+              match.partOfSpeech = 'irregular verb';
+            }
+          } else {
+            const verbCard: VocabularyWord = {
+              id: `verb22_${item.num}_${item.v1}`,
+              word: item.v1,
+              translation: item.v1Uz,
+              definition: defText,
+              example: item.example,
+              pronunciation: item.pronunciation,
+              partOfSpeech: 'irregular verb',
+              status: 'learning',
+              isFavorite: false,
+              reviewCount: 0,
+              correctCount: 0,
+              incorrectCount: 0,
+              intervalDays: 1,
+              isArchived: false,
+              createdAt: nowIso,
+            };
+            merged.unshift(verbCard);
+            byLower.set(lower, verbCard);
+          }
+        }
+
         localStorage.setItem(key, JSON.stringify(merged));
         window.dispatchEvent(new Event('vocabai_words_updated'));
       } else if (remoteWords && remoteWords.length === 0) {

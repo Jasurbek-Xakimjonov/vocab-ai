@@ -20,6 +20,7 @@ import { speakWord } from '../utils/speech';
 import { Storage } from '../utils/storage';
 import { useToast } from '../components/Toast';
 import { NavTab } from '../components/Sidebar';
+import { USER_VERB_LIST_22, VerbList22Item } from '../data/userVerbList22';
 
 interface FlashcardsProps {
   words: VocabularyWord[];
@@ -35,16 +36,58 @@ export const Flashcards: React.FC<FlashcardsProps> = ({
   const toast = useToast();
 
   // Active filter for deck
-  const [filterMode, setFilterMode] = useState<'all' | 'learning' | 'difficult' | 'favorites'>('all');
+  const [filterMode, setFilterMode] = useState<'all' | 'verbs22' | 'learning' | 'difficult' | 'favorites'>('verbs22');
   const [viewMode, setViewMode] = useState<'single' | 'grid'>('single');
   const [includeArchived, setIncludeArchived] = useState(false);
   // Card orientation: default 'uz_to_en' (Front: Uzbek, Back: English)
   const [cardOrientation, setCardOrientation] = useState<'uz_to_en' | 'en_to_uz'>('uz_to_en');
 
+  const verb22Map = useMemo(
+    () => new Map<string, VerbList22Item>(USER_VERB_LIST_22.map((v) => [v.v1.toLowerCase(), v])),
+    []
+  );
+
   const activeWords = useMemo(() => words.filter((w) => !w.isArchived), [words]);
   const archivedCount = useMemo(() => words.filter((w) => Boolean(w.isArchived)).length, [words]);
   const sourceWords = includeArchived ? words : activeWords;
   const sourceIdsKey = useMemo(() => sourceWords.map((w) => w.id).sort().join('|'), [sourceWords]);
+
+  // Build ordered 22-verb flashcard deck linked to stored VocabularyWord records
+  const verb22Deck = useMemo<VocabularyWord[]>(() => {
+    const byLower = new Map<string, VocabularyWord>(
+      words.map((w) => [w.word.toLowerCase().trim(), w])
+    );
+    return USER_VERB_LIST_22.map((item) => {
+      const existing = byLower.get(item.v1.toLowerCase());
+      const defText = `V1: ${item.v1} (${item.v1Uz}) • V2: ${item.v2} (${item.v2Uz}) • V3: ${item.v3} (${item.v3Uz})`;
+      if (existing) {
+        return {
+          ...existing,
+          translation: item.v1Uz,
+          definition: defText,
+          example: item.example,
+          pronunciation: item.pronunciation,
+          partOfSpeech: 'irregular verb',
+        };
+      }
+      return {
+        id: `verb22_${item.num}_${item.v1}`,
+        word: item.v1,
+        translation: item.v1Uz,
+        definition: defText,
+        example: item.example,
+        pronunciation: item.pronunciation,
+        partOfSpeech: 'irregular verb',
+        status: 'learning',
+        isFavorite: false,
+        reviewCount: 0,
+        correctCount: 0,
+        incorrectCount: 0,
+        intervalDays: 1,
+        createdAt: new Date().toISOString(),
+      };
+    });
+  }, [words]);
 
   // Deck state
   const [deck, setDeck] = useState<VocabularyWord[]>([]);
@@ -67,17 +110,23 @@ export const Flashcards: React.FC<FlashcardsProps> = ({
   );
 
   // Helper to get filtered word list based on filterMode
-  const getFilteredWords = useCallback((sourceWords: VocabularyWord[], mode: typeof filterMode) => {
-    let filtered = [...sourceWords];
-    if (mode === 'learning') {
-      filtered = filtered.filter((w) => w.status === 'learning');
-    } else if (mode === 'difficult') {
-      filtered = filtered.filter((w) => w.status === 'difficult');
-    } else if (mode === 'favorites') {
-      filtered = filtered.filter((w) => w.isFavorite);
-    }
-    return filtered;
-  }, []);
+  const getFilteredWords = useCallback(
+    (pool: VocabularyWord[], mode: typeof filterMode) => {
+      if (mode === 'verbs22') {
+        return [...verb22Deck];
+      }
+      let filtered = [...pool];
+      if (mode === 'learning') {
+        filtered = filtered.filter((w) => w.status === 'learning');
+      } else if (mode === 'difficult') {
+        filtered = filtered.filter((w) => w.status === 'difficult');
+      } else if (mode === 'favorites') {
+        filtered = filtered.filter((w) => w.isFavorite);
+      }
+      return filtered;
+    },
+    [verb22Deck]
+  );
 
   // Initialize or re-filter deck only when filter or word pool membership changes
   useEffect(() => {
@@ -111,20 +160,35 @@ export const Flashcards: React.FC<FlashcardsProps> = ({
       // update word data in place without resetting currentIndex or restarting deck
       setDeck((prevDeck) => {
         if (prevDeck.length === 0) return filtered;
-        const wordMap = new Map(sourceWords.map((w) => [w.id, w]));
+        const lookupPool = filterMode === 'verbs22' ? verb22Deck : sourceWords;
+        const wordMap = new Map(lookupPool.map((w) => [w.id, w]));
         return prevDeck.map((item) => wordMap.get(item.id) || item);
       });
     }
-  }, [sourceWords, sourceIdsKey, filterMode, getFilteredWords, getIndexStorageKey]);
+  }, [sourceWords, sourceIdsKey, filterMode, verb22Deck, getFilteredWords, getIndexStorageKey]);
 
   const currentCard = deck[currentIndex];
+  const currentVerb22 = currentCard ? verb22Map.get(currentCard.word.toLowerCase().trim()) : undefined;
+
+  const speakCard = useCallback(
+    (card?: VocabularyWord) => {
+      if (!card?.word) return;
+      const v22 = verb22Map.get(card.word.toLowerCase().trim());
+      if (v22) {
+        speakWord(`${v22.v1}, ${v22.v2.replace('/', ', ')}, ${v22.v3}`);
+      } else {
+        speakWord(card.word);
+      }
+    },
+    [verb22Map]
+  );
 
   // Flip card
   const handleFlip = () => {
     setIsFlipped((prev) => {
       const next = !prev;
       if (next && cardOrientation === 'uz_to_en' && currentCard?.word) {
-        speakWord(currentCard.word);
+        speakCard(currentCard);
       }
       return next;
     });
@@ -273,7 +337,7 @@ export const Flashcards: React.FC<FlashcardsProps> = ({
     } catch (e) {}
   };
 
-  if (sourceWords.length === 0 && archivedCount > 0) {
+  if (filterMode !== 'verbs22' && sourceWords.length === 0 && archivedCount > 0) {
     return (
       <div className="max-w-2xl mx-auto text-center py-16 space-y-6">
         <div className="w-20 h-20 rounded-3xl bg-amber-400/10 border border-amber-400/20 text-amber-300 flex items-center justify-center mx-auto shadow-2xl">
@@ -311,7 +375,7 @@ export const Flashcards: React.FC<FlashcardsProps> = ({
     );
   }
 
-  if (words.length === 0) {
+  if (filterMode !== 'verbs22' && words.length === 0) {
     return (
       <div className="max-w-2xl mx-auto text-center py-16 space-y-6">
         <div className="w-20 h-20 rounded-3xl bg-amber-400/10 border border-amber-400/20 text-amber-300 flex items-center justify-center mx-auto shadow-2xl">
@@ -352,9 +416,10 @@ export const Flashcards: React.FC<FlashcardsProps> = ({
         {/* Filter Tabs */}
         <div className="flex items-center gap-1.5 p-1 rounded-2xl bg-slate-900 border border-white/5 overflow-x-auto">
           {[
+            { id: 'verbs22', label: "22 ta fe'l" },
             { id: 'all', label: 'Barchasi' },
             { id: 'learning', label: "O'rganilmoqda" },
-            { id: 'difficult', label: 'Qiyin so\'zlar' },
+            { id: 'difficult', label: "Qiyin so'zlar" },
             { id: 'favorites', label: '⭐ Sevimlilar' },
           ].map((tab) => (
             <button
@@ -565,22 +630,51 @@ export const Flashcards: React.FC<FlashcardsProps> = ({
                           <h2 className="text-3xl sm:text-5xl font-black text-amber-300 tracking-tight leading-tight">
                             {currentCard.translation}
                           </h2>
+                          {currentVerb22 ? (
+                            <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                              <span className="px-3 py-1 rounded-xl bg-amber-400/10 border border-amber-400/25 text-amber-200 text-xs sm:text-sm font-semibold">
+                                V2: {currentVerb22.v2Uz}
+                              </span>
+                              <span className="px-3 py-1 rounded-xl bg-emerald-500/10 border border-emerald-500/25 text-emerald-300 text-xs sm:text-sm font-semibold">
+                                V3: {currentVerb22.v3Uz}
+                              </span>
+                            </div>
+                          ) : null}
                           <p className="text-xs sm:text-sm text-slate-400 font-light">
-                            Ushbu so'zning inglizcha shakli va talaffuzini eslashga harakat qiling
+                            {currentVerb22
+                              ? "Ushbu fe'lning 3 ta inglizcha shaklini (V1 • V2 • V3) eslashga harakat qiling"
+                              : "Ushbu so'zning inglizcha shakli va talaffuzini eslashga harakat qiling"}
                           </p>
                         </div>
                       ) : (
                         <div className="text-center my-auto space-y-4">
-                          <h2 className="text-3xl sm:text-5xl font-black text-white tracking-tight">
-                            {currentCard.word}
-                          </h2>
+                          {currentVerb22 ? (
+                            <div className="grid grid-cols-3 gap-2.5 sm:gap-4 max-w-xl mx-auto">
+                              <div className="p-3 sm:p-4 rounded-2xl bg-slate-900/90 border border-white/10">
+                                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block mb-1">V1 (Base)</span>
+                                <span className="text-lg sm:text-2xl font-black text-white">{currentVerb22.v1}</span>
+                              </div>
+                              <div className="p-3 sm:p-4 rounded-2xl bg-amber-400/10 border border-amber-400/25">
+                                <span className="text-[10px] font-bold uppercase tracking-wider text-amber-300 block mb-1">V2 (Past)</span>
+                                <span className="text-lg sm:text-2xl font-black text-amber-200">{currentVerb22.v2}</span>
+                              </div>
+                              <div className="p-3 sm:p-4 rounded-2xl bg-emerald-500/10 border border-emerald-500/25">
+                                <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-400 block mb-1">V3 (Part.)</span>
+                                <span className="text-lg sm:text-2xl font-black text-emerald-300">{currentVerb22.v3}</span>
+                              </div>
+                            </div>
+                          ) : (
+                            <h2 className="text-3xl sm:text-5xl font-black text-white tracking-tight">
+                              {currentCard.word}
+                            </h2>
+                          )}
 
                           <div className="flex items-center justify-center gap-2.5">
                             <button
                               type="button"
                               onClick={(e) => {
                                 e.stopPropagation();
-                                speakWord(currentCard.word);
+                                speakCard(currentCard);
                               }}
                               className="w-10 h-10 rounded-full bg-amber-400/15 border border-amber-400/30 text-amber-300 hover:bg-amber-400 hover:text-slate-950 flex items-center justify-center transition-all hover:scale-110 active:scale-95 shadow-md"
                               title="Pronounce"
@@ -588,7 +682,7 @@ export const Flashcards: React.FC<FlashcardsProps> = ({
                               <Volume2 className="w-5 h-5" />
                             </button>
                             {currentCard.pronunciation && (
-                              <span className="text-slate-400 font-mono text-sm sm:text-base">
+                              <span className="text-slate-400 font-mono text-xs sm:text-sm">
                                 {currentCard.pronunciation}
                               </span>
                             )}
@@ -627,7 +721,7 @@ export const Flashcards: React.FC<FlashcardsProps> = ({
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
-                            speakWord(currentCard.word);
+                            speakCard(currentCard);
                           }}
                           className="text-amber-400 hover:text-white p-1 transition-colors flex items-center gap-1.5"
                           title="Talaffuzni tinglash"
@@ -638,7 +732,56 @@ export const Flashcards: React.FC<FlashcardsProps> = ({
                       </div>
 
                       {/* Middle: Content */}
-                      {cardOrientation === 'uz_to_en' ? (
+                      {currentVerb22 ? (
+                        <div className="text-center my-auto space-y-3.5">
+                          <div className="grid grid-cols-3 gap-2 sm:gap-3.5 max-w-xl mx-auto">
+                            <div className="p-3 sm:p-4 rounded-2xl bg-slate-900/90 border border-white/10">
+                              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block mb-1">
+                                V1 (Base)
+                              </span>
+                              <div className="text-base sm:text-2xl font-black text-white">
+                                {currentVerb22.v1}
+                              </div>
+                              <div className="text-[11px] sm:text-xs text-slate-300 mt-1 font-medium">
+                                {currentVerb22.v1Uz}
+                              </div>
+                            </div>
+
+                            <div className="p-3 sm:p-4 rounded-2xl bg-amber-400/10 border border-amber-400/30">
+                              <span className="text-[10px] font-bold uppercase tracking-wider text-amber-300 block mb-1">
+                                V2 (Past)
+                              </span>
+                              <div className="text-base sm:text-2xl font-black text-amber-200">
+                                {currentVerb22.v2}
+                              </div>
+                              <div className="text-[11px] sm:text-xs text-amber-100/80 mt-1 font-medium">
+                                {currentVerb22.v2Uz}
+                              </div>
+                            </div>
+
+                            <div className="p-3 sm:p-4 rounded-2xl bg-emerald-500/10 border border-emerald-500/30">
+                              <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-400 block mb-1">
+                                V3 (Part.)
+                              </span>
+                              <div className="text-base sm:text-2xl font-black text-emerald-300">
+                                {currentVerb22.v3}
+                              </div>
+                              <div className="text-[11px] sm:text-xs text-emerald-100/80 mt-1 font-medium">
+                                {currentVerb22.v3Uz}
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="font-mono text-amber-300 text-xs sm:text-sm bg-amber-400/10 px-3 py-1 rounded-full border border-amber-400/20 inline-block">
+                            {currentVerb22.pronunciation}
+                          </div>
+
+                          <div className="p-3 rounded-xl bg-slate-900/70 border border-white/5 text-xs text-slate-300 max-w-lg mx-auto space-y-0.5">
+                            <p className="italic">"{currentVerb22.example}"</p>
+                            <p className="text-slate-400 text-[11px]">{currentVerb22.exampleTranslation}</p>
+                          </div>
+                        </div>
+                      ) : cardOrientation === 'uz_to_en' ? (
                         <div className="text-center my-auto space-y-4">
                           <h3 className="text-3xl sm:text-5xl font-black text-white tracking-tight">
                             {currentCard.word}
@@ -785,52 +928,82 @@ export const Flashcards: React.FC<FlashcardsProps> = ({
               }}
               className="p-5 rounded-2xl bg-[#0d1322] border border-white/5 hover:border-amber-400/40 cursor-pointer transition-all hover:-translate-y-1 shadow-lg flex flex-col justify-between"
             >
-              <div>
-                <div className="flex items-start justify-between mb-2">
-                  <span className="text-[10px] uppercase font-bold text-amber-400 bg-amber-400/10 px-2 py-0.5 rounded-full border border-amber-400/20">
-                    {item.partOfSpeech || 'word'}
-                  </span>
-                  <button
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      speakWord(item.word);
-                    }}
-                    className="text-slate-500 hover:text-amber-300 transition-colors p-1"
-                  >
-                    <Volume2 className="w-4 h-4" />
-                  </button>
-                </div>
-
-                {cardOrientation === 'uz_to_en' ? (
+              {(() => {
+                const v22 = verb22Map.get(item.word.toLowerCase().trim());
+                return (
                   <div>
-                    <span className="text-[10px] text-amber-400 font-bold uppercase tracking-wider block mb-0.5">
-                      🇺🇿 O'zbekcha:
-                    </span>
-                    <h4 className="text-xl font-black text-amber-300 mb-2">{item.translation}</h4>
-                    <span className="text-[10px] text-slate-400 font-bold uppercase tracking-wider block mb-0.5">
-                      🇬🇧 Inglizcha:
-                    </span>
-                    <p className="text-base font-bold text-white mb-2">{item.word}</p>
-                  </div>
-                ) : (
-                  <div>
-                    <h4 className="text-lg font-bold text-white mb-1">{item.word}</h4>
-                    <p className="text-sm font-semibold text-amber-300/90 mb-2">
-                      {item.translation}
-                    </p>
-                  </div>
-                )}
+                    <div className="flex items-start justify-between mb-2">
+                      <span className="text-[10px] uppercase font-bold text-amber-400 bg-amber-400/10 px-2 py-0.5 rounded-full border border-amber-400/20">
+                        {v22 ? `#${v22.num} • V1 / V2 / V3` : item.partOfSpeech || 'word'}
+                      </span>
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          speakCard(item);
+                        }}
+                        className="text-slate-500 hover:text-amber-300 transition-colors p-1"
+                      >
+                        <Volume2 className="w-4 h-4" />
+                      </button>
+                    </div>
 
-                {item.definition && (
-                  <p className="text-xs text-slate-400 line-clamp-2 italic">
-                    "{item.definition}"
-                  </p>
-                )}
-              </div>
+                    {v22 ? (
+                      <div className="space-y-2 mb-2">
+                        <div className="p-2 rounded-xl bg-slate-900/70 border border-white/5">
+                          <div className="flex items-baseline justify-between gap-2">
+                            <span className="text-sm font-black text-white">{v22.v1}</span>
+                            <span className="text-[11px] text-amber-300 font-semibold">{v22.v1Uz}</span>
+                          </div>
+                        </div>
+                        <div className="p-2 rounded-xl bg-amber-400/5 border border-amber-400/15">
+                          <div className="flex items-baseline justify-between gap-2">
+                            <span className="text-sm font-bold text-amber-200">{v22.v2}</span>
+                            <span className="text-[11px] text-slate-300">{v22.v2Uz}</span>
+                          </div>
+                        </div>
+                        <div className="p-2 rounded-xl bg-emerald-500/5 border border-emerald-500/15">
+                          <div className="flex items-baseline justify-between gap-2">
+                            <span className="text-sm font-bold text-emerald-300">{v22.v3}</span>
+                            <span className="text-[11px] text-slate-300">{v22.v3Uz}</span>
+                          </div>
+                        </div>
+                      </div>
+                    ) : cardOrientation === 'uz_to_en' ? (
+                      <div>
+                        <span className="text-[10px] text-amber-400 font-bold uppercase tracking-wider block mb-0.5">
+                          🇺🇿 O'zbekcha:
+                        </span>
+                        <h4 className="text-xl font-black text-amber-300 mb-2">{item.translation}</h4>
+                        <span className="text-[10px] text-slate-400 font-bold uppercase tracking-wider block mb-0.5">
+                          🇬🇧 Inglizcha:
+                        </span>
+                        <p className="text-base font-bold text-white mb-2">{item.word}</p>
+                        {item.definition && (
+                          <p className="text-xs text-slate-400 line-clamp-2 italic">
+                            "{item.definition}"
+                          </p>
+                        )}
+                      </div>
+                    ) : (
+                      <div>
+                        <h4 className="text-lg font-bold text-white mb-1">{item.word}</h4>
+                        <p className="text-sm font-semibold text-amber-300/90 mb-2">
+                          {item.translation}
+                        </p>
+                        {item.definition && (
+                          <p className="text-xs text-slate-400 line-clamp-2 italic">
+                            "{item.definition}"
+                          </p>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
 
               <div className="mt-4 pt-3 border-t border-white/5 flex items-center justify-between text-[11px] text-slate-500">
-                <span>{item.pronunciation || '/.../'}</span>
-                <span className="text-amber-400 hover:underline">O'rganish &rarr;</span>
+                <span className="truncate mr-2">{item.pronunciation || '/.../'}</span>
+                <span className="text-amber-400 hover:underline shrink-0">O'rganish &rarr;</span>
               </div>
             </div>
           ))}
