@@ -436,7 +436,7 @@ export const IrregularVerbs: React.FC<IrregularVerbsProps> = ({
               className="flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 font-semibold text-xs sm:text-sm border border-emerald-500/30 transition-all"
             >
               <BookOpen className="w-4 h-4" />
-              <span>Kartochkalarda yodlash (22)</span>
+              <span>Kartochkalarda yodlash (66)</span>
             </button>
           </div>
         </div>

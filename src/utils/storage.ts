@@ -497,8 +497,8 @@ export const Storage = {
 
   getVerbPack22FlagKey(): string {
     return currentUserId
-      ? `vocabai_${currentUserId}_verb_pack_22_v1`
-      : 'vocabai_verb_pack_22_v1';
+      ? `vocabai_${currentUserId}_verb_pack_22_v2_split66`
+      : 'vocabai_verb_pack_22_v2_split66';
   },
 
   async syncUserVocabulary(userId: string): Promise<void> {
@@ -537,32 +537,35 @@ export const Storage = {
           return w;
         });
 
-        // Keep the user's 22-verb V1/V2/V3 flashcard entries intact even after remote sync
-        const byLower = new Map<string, VocabularyWord>(
-          merged.map((w) => [w.word.toLowerCase().trim(), w])
-        );
+        // Keep the user's 66 separate V1/V2/V3 verb cards intact (removing legacy combined 3-in-1 rows)
+        const legacyVerb22Ids = new Set(USER_VERB_LIST_22.map((item) => `verb22_${item.num}_${item.v1}`));
+        const cleanedMerged = merged.filter((w) => !legacyVerb22Ids.has(w.id));
+        const byId = new Map<string, VocabularyWord>(cleanedMerged.map((w) => [w.id, w]));
         const nowIso = new Date().toISOString();
+        const formDefs: Array<{ form: 'V1' | 'V2' | 'V3'; pos: string }> = [
+          { form: 'V1', pos: 'V1 • Base form' },
+          { form: 'V2', pos: 'V2 • Past Simple' },
+          { form: 'V3', pos: 'V3 • Past Participle' },
+        ];
+        const separateToPrepend: VocabularyWord[] = [];
+
         for (const item of USER_VERB_LIST_22) {
-          const lower = item.v1.toLowerCase();
-          const defText = `V1: ${item.v1} (${item.v1Uz}) • V2: ${item.v2} (${item.v2Uz}) • V3: ${item.v3} (${item.v3Uz})`;
-          const match = byLower.get(lower);
-          if (match) {
-            if (!match.definition?.includes('V2:')) {
-              match.translation = item.v1Uz;
-              match.definition = defText;
-              match.example = item.example;
-              match.pronunciation = item.pronunciation;
-              match.partOfSpeech = 'irregular verb';
-            }
-          } else {
-            const verbCard: VocabularyWord = {
-              id: `verb22_${item.num}_${item.v1}`,
-              word: item.v1,
-              translation: item.v1Uz,
-              definition: defText,
-              example: item.example,
-              pronunciation: item.pronunciation,
-              partOfSpeech: 'irregular verb',
+          const pronParts = item.pronunciation.split('—').map((p) => p.trim());
+          for (let fIdx = 0; fIdx < formDefs.length; fIdx++) {
+            const { form, pos } = formDefs[fIdx];
+            const cardId = `verb22_${item.num}_${form}`;
+            if (byId.has(cardId)) continue;
+            const formWord = form === 'V1' ? item.v1 : form === 'V2' ? item.v2 : item.v3;
+            const formUz = form === 'V1' ? item.v1Uz : form === 'V2' ? item.v2Uz : item.v3Uz;
+            const formPron = pronParts[fIdx] || pronParts[0] || item.pronunciation;
+            const separateCard: VocabularyWord = {
+              id: cardId,
+              word: formWord,
+              translation: formUz,
+              definition: pos,
+              example: '',
+              pronunciation: formPron,
+              partOfSpeech: pos,
               status: 'learning',
               isFavorite: false,
               reviewCount: 0,
@@ -572,12 +575,13 @@ export const Storage = {
               isArchived: false,
               createdAt: nowIso,
             };
-            merged.unshift(verbCard);
-            byLower.set(lower, verbCard);
+            separateToPrepend.push(separateCard);
+            byId.set(cardId, separateCard);
           }
         }
 
-        localStorage.setItem(key, JSON.stringify(merged));
+        const finalMerged = [...separateToPrepend, ...cleanedMerged];
+        localStorage.setItem(key, JSON.stringify(finalMerged));
         window.dispatchEvent(new Event('vocabai_words_updated'));
       } else if (remoteWords && remoteWords.length === 0) {
         // First-time registered user: seed isolated initial vocabulary for this user
@@ -616,64 +620,79 @@ export const Storage = {
         }
       }
 
-      // One-time auto-import of the user's requested 22 irregular verbs (V1/V2/V3)
+      // One-time upgrade: split the 22 irregular verbs into 66 strictly separate V1, V2, V3 records
       const flagKey = this.getVerbPack22FlagKey();
       if (localStorage.getItem(flagKey) !== 'done') {
         const now = new Date().toISOString();
-        const byWord = new Map<string, VocabularyWord>(
-          list.map((w) => [w.word.toLowerCase().trim(), w])
-        );
-        let changed = false;
-        const toSync: VocabularyWord[] = [];
+        const legacyVerb22Ids = new Set(USER_VERB_LIST_22.map((item) => `verb22_${item.num}_${item.v1}`));
+        const beforeLen = list.length;
+        list = list.filter((w) => !legacyVerb22Ids.has(w.id));
+        let changed = list.length !== beforeLen;
+
+        const byId = new Map<string, VocabularyWord>(list.map((w) => [w.id, w]));
+        const formDefs: Array<{ form: 'V1' | 'V2' | 'V3'; pos: string }> = [
+          { form: 'V1', pos: 'V1 • Base form' },
+          { form: 'V2', pos: 'V2 • Past Simple' },
+          { form: 'V3', pos: 'V3 • Past Participle' },
+        ];
+        const toPrepend: VocabularyWord[] = [];
 
         for (const item of USER_VERB_LIST_22) {
-          const lower = item.v1.toLowerCase();
-          const defText = `V1: ${item.v1} (${item.v1Uz}) • V2: ${item.v2} (${item.v2Uz}) • V3: ${item.v3} (${item.v3Uz})`;
-          const existing = byWord.get(lower);
+          const pronParts = item.pronunciation.split('—').map((p) => p.trim());
+          for (let fIdx = 0; fIdx < formDefs.length; fIdx++) {
+            const { form, pos } = formDefs[fIdx];
+            const cardId = `verb22_${item.num}_${form}`;
+            const formWord = form === 'V1' ? item.v1 : form === 'V2' ? item.v2 : item.v3;
+            const formUz = form === 'V1' ? item.v1Uz : form === 'V2' ? item.v2Uz : item.v3Uz;
+            const formPron = pronParts[fIdx] || pronParts[0] || item.pronunciation;
+            const existing = byId.get(cardId);
 
-          if (existing) {
-            if (!existing.definition?.includes('V2:') || existing.isArchived) {
-              existing.translation = item.v1Uz;
-              existing.definition = defText;
-              existing.example = item.example;
-              existing.pronunciation = item.pronunciation;
-              existing.partOfSpeech = 'irregular verb';
-              existing.isArchived = false;
-              existing.archivedAt = undefined;
-              existing.createdAt = now;
+            if (existing) {
+              if (existing.isArchived || existing.definition?.includes('V2:')) {
+                existing.word = formWord;
+                existing.translation = formUz;
+                existing.definition = pos;
+                existing.example = '';
+                existing.pronunciation = formPron;
+                existing.partOfSpeech = pos;
+                existing.isArchived = false;
+                existing.archivedAt = undefined;
+                changed = true;
+              }
+            } else {
+              const createdWord: VocabularyWord = {
+                id: cardId,
+                word: formWord,
+                translation: formUz,
+                definition: pos,
+                example: '',
+                pronunciation: formPron,
+                partOfSpeech: pos,
+                status: 'learning',
+                isFavorite: false,
+                reviewCount: 0,
+                correctCount: 0,
+                incorrectCount: 0,
+                intervalDays: 1,
+                isArchived: false,
+                createdAt: now,
+              };
+              toPrepend.push(createdWord);
+              byId.set(cardId, createdWord);
               changed = true;
-              toSync.push(existing);
             }
-          } else {
-            const createdWord: VocabularyWord = {
-              id: `verb22_${item.num}_${item.v1}`,
-              word: item.v1,
-              translation: item.v1Uz,
-              definition: defText,
-              example: item.example,
-              pronunciation: item.pronunciation,
-              partOfSpeech: 'irregular verb',
-              status: 'learning',
-              isFavorite: false,
-              reviewCount: 0,
-              correctCount: 0,
-              incorrectCount: 0,
-              intervalDays: 1,
-              isArchived: false,
-              createdAt: now,
-            };
-            list.unshift(createdWord);
-            byWord.set(lower, createdWord);
-            changed = true;
-            toSync.push(createdWord);
           }
+        }
+
+        if (toPrepend.length > 0) {
+          list = [...toPrepend, ...list];
         }
 
         localStorage.setItem(flagKey, 'done');
         if (changed) {
           localStorage.setItem(key, JSON.stringify(list));
-          if (currentUserId && toSync.length > 0) {
-            DatabaseService.seedWords(currentUserId, toSync);
+          if (currentUserId && toPrepend.length > 0) {
+            DatabaseService.seedWords(currentUserId, toPrepend);
           }
         }
       }

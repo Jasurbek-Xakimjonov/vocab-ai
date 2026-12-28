@@ -131,18 +131,16 @@ export const Flashcards: React.FC<FlashcardsProps> = ({
   const sourceWords = includeArchived ? words : activeWords;
   const sourceIdsKey = useMemo(() => sourceWords.map((w) => w.id).sort().join('|'), [sourceWords]);
 
-  // Build 66 separate flashcards (V1, V2, V3 each as its own card)
+  // Build 66 strictly separate flashcards (each V1, V2, V3 form is its own standalone card)
   const verb22AllCards = useMemo<FlashcardItem[]>(() => {
-    const byLower = new Map<string, VocabularyWord>(
-      words.map((w) => [w.word.toLowerCase().trim(), w])
-    );
+    const byId = new Map<string, VocabularyWord>(words.map((w) => [w.id, w]));
     const cards: FlashcardItem[] = [];
     const forms: VerbFormType[] = ['V1', 'V2', 'V3'];
 
     for (const item of USER_VERB_LIST_22) {
-      const existing = byLower.get(item.v1.toLowerCase());
       for (const form of forms) {
         const cardId = `verb22_${item.num}_${form}`;
+        const existing = byId.get(cardId);
         const formWord = form === 'V1' ? item.v1 : form === 'V2' ? item.v2 : item.v3;
         const formUz = form === 'V1' ? item.v1Uz : form === 'V2' ? item.v2Uz : item.v3Uz;
         const formPron = getFormPronunciation(item, form);
@@ -156,12 +154,12 @@ export const Flashcards: React.FC<FlashcardsProps> = ({
           verbItem: item,
           word: formWord,
           translation: formUz,
-          definition: `${item.v1} (${item.v1Uz})  →  ${item.v2} (${item.v2Uz})  →  ${item.v3} (${item.v3Uz})`,
-          example: item.example,
+          definition: VERB_FORM_META[form].full,
+          example: '',
           pronunciation: formPron,
           partOfSpeech: VERB_FORM_META[form].full,
-          status: savedStatus || (form === 'V1' && existing ? existing.status : 'learning'),
-          isFavorite: Boolean(form === 'V1' && existing?.isFavorite),
+          status: savedStatus || existing?.status || 'learning',
+          isFavorite: Boolean(existing?.isFavorite),
           reviewCount: existing?.reviewCount || 0,
           correctCount: existing?.correctCount || 0,
           incorrectCount: existing?.incorrectCount || 0,
@@ -349,7 +347,7 @@ export const Flashcards: React.FC<FlashcardsProps> = ({
         } catch (e) {}
         return updated;
       });
-      if (currentCard.verbForm === 'V1' && currentCard.baseWordId) {
+      if (currentCard.baseWordId) {
         Storage.rateWord(currentCard.baseWordId, rating);
         onRefreshWords();
       }
@@ -855,11 +853,11 @@ export const Flashcards: React.FC<FlashcardsProps> = ({
                       </div>
 
                       {/* Middle: Content */}
-                      {currentCard.verbForm && currentCard.verbItem ? (
-                        <div className="text-center my-auto space-y-2.5">
+                      {currentCard.verbForm ? (
+                        <div className="text-center my-auto space-y-4">
                           <div className="inline-flex items-center gap-2">
                             <span
-                              className={`px-3 py-0.5 rounded-full text-[11px] font-bold border ${
+                              className={`px-3.5 py-1 rounded-full text-xs font-bold border ${
                                 VERB_FORM_META[currentCard.verbForm].badgeClass
                               }`}
                             >
@@ -868,25 +866,25 @@ export const Flashcards: React.FC<FlashcardsProps> = ({
                           </div>
 
                           {cardOrientation === 'uz_to_en' ? (
-                            <div className="space-y-1">
+                            <div className="space-y-2">
                               <h3
-                                className={`text-3xl sm:text-5xl font-black tracking-tight ${
+                                className={`text-4xl sm:text-6xl font-black tracking-tight ${
                                   VERB_FORM_META[currentCard.verbForm].textClass
                                 }`}
                               >
                                 {currentCard.word}
                               </h3>
-                              <p className="text-sm sm:text-base font-semibold text-slate-300">
+                              <p className="text-lg sm:text-xl font-semibold text-amber-300">
                                 {currentCard.translation}
                               </p>
                             </div>
                           ) : (
-                            <div className="space-y-1">
-                              <h3 className="text-2xl sm:text-4xl font-black text-amber-300 tracking-tight">
+                            <div className="space-y-2">
+                              <h3 className="text-3xl sm:text-5xl font-black text-amber-300 tracking-tight">
                                 {currentCard.translation}
                               </h3>
                               <p
-                                className={`text-sm sm:text-base font-bold ${
+                                className={`text-lg sm:text-2xl font-bold ${
                                   VERB_FORM_META[currentCard.verbForm].textClass
                                 }`}
                               >
@@ -895,39 +893,8 @@ export const Flashcards: React.FC<FlashcardsProps> = ({
                             </div>
                           )}
 
-                          <div className="font-mono text-amber-300 text-xs sm:text-sm bg-amber-400/10 px-3 py-0.5 rounded-full border border-amber-400/20 inline-block">
+                          <div className="font-mono text-amber-300 text-xs sm:text-sm bg-amber-400/10 px-3.5 py-1 rounded-full border border-amber-400/20 inline-block">
                             {currentCard.pronunciation}
-                          </div>
-
-                          <div className="flex flex-wrap items-center justify-center gap-1.5 text-[11px]">
-                            {(['V1', 'V2', 'V3'] as VerbFormType[]).map((f) => {
-                              const label =
-                                f === 'V1'
-                                  ? currentCard.verbItem!.v1
-                                  : f === 'V2'
-                                  ? currentCard.verbItem!.v2
-                                  : currentCard.verbItem!.v3;
-                              const isCurrent = f === currentCard.verbForm;
-                              return (
-                                <span
-                                  key={f}
-                                  className={`px-2 py-0.5 rounded-lg border ${
-                                    isCurrent
-                                      ? `${VERB_FORM_META[f].badgeClass} font-bold`
-                                      : 'bg-slate-900/60 text-slate-500 border-white/5'
-                                  }`}
-                                >
-                                  {f}: {label}
-                                </span>
-                              );
-                            })}
-                          </div>
-
-                          <div className="p-2.5 rounded-xl bg-slate-900/70 border border-white/5 text-xs text-slate-300 max-w-lg mx-auto space-y-0.5">
-                            <p className="italic">"{currentCard.verbItem.example}"</p>
-                            <p className="text-slate-400 text-[11px]">
-                              {currentCard.verbItem.exampleTranslation}
-                            </p>
                           </div>
                         </div>
                       ) : cardOrientation === 'uz_to_en' ? (
